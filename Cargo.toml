@@ -1,0 +1,11 @@
+[workspace]
+members = ["engine-core", "render", "ui"]
+resolver = "3"
+
+[package]
+name = "ultimate-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ultimate-engine-core = { path = "engine-core" }
