@@ -3,3 +3,8 @@ name = "ultimate-engine-render"
 version = "0.1.0"
 edition = "2024"
 
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+ultimate-engine-core = { path = "../engine-core" }
+wgpu = "25"

@@ -1,11 +1,4 @@
 [workspace]
-members = ["engine-core", "render", "ui"]
+members = ["engine-core", "render", "pc-ui"]
 resolver = "3"
-
-[package]
-name = "ultimate-engine"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-ultimate-engine-core = { path = "engine-core" }
+default-members = ["pc-ui"]

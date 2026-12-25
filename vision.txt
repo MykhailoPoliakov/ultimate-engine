@@ -1,0 +1,1240 @@
+[08/12/2026 3:04 am] Миша: PROJECT VISION — Unified 3D Creation Engine
+
+1. General Vision
+
+I want to build a completely new 3D creation engine written primarily in Rust.
+
+The goal is to create a unified platform that combines the capabilities and workflows of Blender and Unreal Engine into one application and one ecosystem.
+
+This should NOT be just another game engine, 3D editor, or rendering framework.
+
+It should be a complete 3D creation environment where users can:
+
+• Create 3D models and environments.
+• Sculpt, edit geometry, and work with UVs.
+• Create materials and procedural shaders.
+• Build complex scenes.
+• Animate objects and characters.
+• Create rigs and skeletal animations.
+• Simulate physics, particles, fluids, and other physical systems.
+• Create cinematics and professional camera sequences.
+• Develop interactive applications and games.
+• Write gameplay scripts and build visual logic.
+• Render images, animations, and cinematic sequences.
+• Build and package standalone applications.
+• Collaborate with other users in shared projects.
+• Use AI to create and modify entire 3D scenes.
+
+The most important principle:
+
+One Engine. One Project Format. One Asset System. One Unified Workflow.
+
+Users should not need Blender for modeling and Unreal for rendering or game development. Everything should exist inside the same ecosystem.
+
+The application should support both professional content creation and real-time application development.
+
+⸻
+
+2. Core Architecture
+
+The engine should be modular, written primarily in Rust, and designed for long-term expansion.
+
+The architecture should separate the following major systems:
+
+Engine Core
+
+The foundation of the entire platform.
+
+Responsibilities:
+
+• Scene management.
+• Entity Component System (ECS).
+• Object hierarchy.
+• Geometry system.
+• Transform system.
+• Asset management.
+• Serialization.
+• Resource management.
+• Event system.
+• Plugin interfaces.
+• Engine lifecycle.
+
+The Core must not depend on the Editor UI or AI systems.
+
+Authoring Layer
+
+Responsible for editable content creation:
+
+• Polygon modeling.
+• Sculpting.
+• UV editing.
+• Curves and surfaces.
+• Procedural geometry.
+• Materials.
+• Rigging.
+• Animation.
+• Scene composition.
+
+Runtime Layer
+
+Responsible for executing finished projects:
+
+• Real-time rendering.
+• Physics.
+• Audio.
+• Gameplay logic.
+• Input.
+• Networking.
+• Runtime asset loading.
+• Application execution.
+
+A project must be executable without launching the Editor.
+
+Editor Layer
+
+The graphical environment where users interact with the engine.
+
+It should eventually include:
+
+• Viewport.
+• Scene hierarchy.
+• Inspector.
+• Content Browser.
+• Modeling tools.
+• Material editor.
+• Geometry nodes.
+• Animation editor.
+• Timeline and sequencer.
+• Physics debugging.
+• Particle editor.
+• Console.
+• Profiler.
+• Project settings.
+• Render settings.
+
+The Editor should be a client of the Engine Core, not the foundation of the engine itself.
+
+Backend Layer
+
+A standalone server application responsible for remote projects, storage, collaboration, authentication, synchronization, and rendering tasks.
+
+AI Layer
+
+A separate, optional module that provides AI models with direct, structured access to engine functionality.
+
+⸻
+
+3. Technology Direction
+
+The primary programming language should be Rust.
+
+Potential technologies to investigate:
+
+• Rust — core engine and infrastructure.
+• wgpu or Vulkan through ash — rendering.
+• winit — window and input management.
+• glam or a custom math library — mathematics.
+• egui — initial Editor UI.
+• rapier3d — initial physics backend.
+• kira — audio.
+• serde — serialization.
+• rayon — parallel computation.
+• tracing — diagnostics and profiling.
+• mlua — optional Lua scripting.
+• wasmtime — optional sandboxed plugins.
+• axum — backend HTTP API.
+• WebSocket — real-time communication.
+• PostgreSQL — backend metadata and accounts.
+
+These are candidates, not mandatory dependencies. Evaluate their suitability before committing to them.
+[08/12/2026 3:04 am] Миша: The engine should use modular abstractions wherever practical, so that rendering, physics, audio, and other backends can be replaced in the future.
+
+Avoid premature microservices. Start with a modular architecture and separate processes only when there is a concrete reason.
+
+⸻
+
+4. Unified Geometry System
+
+One of the most important distinctive features of this engine should be its geometry architecture.
+
+I want to support more than traditional polygon meshes.
+
+The engine should eventually support:
+
+• Polygon meshes.
+• Bézier curves.
+• Bézier surfaces.
+• NURBS curves and surfaces.
+• Splines.
+• Subdivision surfaces.
+• SDF and implicit geometry.
+• Volumetric geometry.
+• Procedural geometry.
+
+Continuous Mathematical Geometry
+
+I want geometry that can remain mathematically curved without requiring users to manually add subdivisions.
+
+For example, users should be able to modify the curvature of a surface through control points and mathematical parameters.
+
+A surface should not lose its mathematical identity simply because it is displayed as polygons.
+
+The renderer can dynamically tessellate the surface according to:
+
+• Camera distance.
+• Surface curvature.
+• Screen-space error.
+• Required visual quality.
+
+This should be adaptive rather than relying on a fixed subdivision level.
+
+For example, a Bézier surface should be represented by its control points and evaluated mathematically.
+
+The GPU can receive a tessellated representation for rendering.
+
+The user should also be able to convert mathematical geometry into a traditional mesh when needed.
+
+Authoring Geometry vs Runtime Geometry
+
+Keep editable geometry separate from optimized runtime representations.
+
+Authoring geometry should preserve:
+
+• Control points.
+• Topology.
+• Geometry parameters.
+• Procedural history.
+• Editing information.
+
+Runtime geometry should be optimized for:
+
+• GPU rendering.
+• Memory efficiency.
+• Physics.
+• Collision detection.
+• Application performance.
+
+These representations should be connected through a conversion and compilation pipeline.
+
+⸻
+
+5. Rendering Architecture — Render Anywhere
+
+Rendering must be independent from the device where it is executed.
+
+The engine should support multiple rendering targets.
+
+Local Rendering
+
+The user’s own device performs rendering.
+
+This is the default mode for interactive editing and viewport navigation.
+
+The user’s camera, viewport, and local preview should not depend on server latency.
+
+Remote Rendering
+
+The user can send rendering jobs to a remote server.
+
+This is intended for professional rendering, high-quality images, cinematic sequences, and computationally expensive tasks.
+
+The server may have significantly more powerful GPUs than the user’s computer.
+
+Mobile Rendering
+
+A mobile device should also be able to execute supported rendering workloads using its own GPU.
+
+For example, an iPhone should be able to open a project, inspect scenes, render previews, and potentially execute smaller rendering tasks locally.
+
+Render Target Abstraction
+
+Rendering execution should be separated from rendering logic.
+
+Conceptually:
+
+• Render Engine determines how the image is produced.
+• Render Execution determines where the computation happens.
+
+The same rendering pipeline should be usable across different execution environments where hardware and feature support permit.
+
+Render Queue and Render Farm
+
+The backend should eventually provide a Render Queue.
+
+Features:
+
+• Submit rendering jobs.
+• Monitor progress.
+• Cancel jobs.
+• Retry failed jobs.
+• Manage priorities.
+• Store completed results.
+• Distribute jobs across multiple Render Workers.
+
+A Render Worker should be a separate executable or service capable of running without the Editor.
+
+The system should eventually support multiple servers and GPUs.
+
+A rendering job must include all required scene data, assets, dependencies, camera configuration, rendering settings, and compatible engine version.
+
+Results should be stored in the project so they can be accessed from other devices.
+
+⸻
+
+6. Rendering Features
+
+The rendering system should eventually support:
+[08/12/2026 3:04 am] Миша: • Physically Based Rendering (PBR).
+• HDR rendering.
+• Dynamic lighting.
+• Shadows.
+• Global illumination.
+• Reflections.
+• Ambient occlusion.
+• Post-processing.
+• Volumetric effects.
+• Ray tracing.
+• Path tracing.
+• Denoising.
+• Adaptive sampling.
+• High-resolution rendering.
+• Cinematic rendering.
+• Animation rendering.
+
+The renderer should be designed to support both real-time performance and high-quality offline rendering.
+
+Do not assume that one rendering configuration must serve both purposes.
+
+⸻
+
+7. Backend — A Standalone Product
+
+The Backend must be an independent server application.
+
+It should not require the Editor or a GPU to operate.
+
+Users should be able to host it:
+
+• On their own computers.
+• On a home Linux server.
+• On a VPS.
+• On dedicated infrastructure.
+• On company infrastructure.
+
+The Backend is not merely a multiplayer feature.
+
+It is a central part of the platform.
+
+Backend Responsibilities
+
+• Authentication.
+• User accounts.
+• Project management.
+• Permissions.
+• Remote file storage.
+• Asset management.
+• Scene synchronization.
+• Collaborative editing.
+• Version management.
+• Render job management.
+• Render Worker coordination.
+
+Clients
+
+Different devices should be able to connect to the same Backend:
+
+• Windows Desktop Client.
+• Linux Desktop Client.
+• macOS Desktop Client.
+• iOS Client.
+• Android Client.
+• Potential future Web Client.
+
+The Backend should expose APIs rather than requiring clients to access its physical filesystem directly.
+
+Remote Project Filesystem
+
+Projects should physically exist on the server.
+
+Clients should interact with them through a Project File API.
+
+For example:
+
+GET /api/projects/{id}/files
+
+GET /api/projects/{id}/files/Scenes/Main.scene
+
+POST /api/projects/{id}/files
+
+PUT /api/projects/{id}/files/Scenes/Main.scene
+
+DELETE /api/projects/{id}/files/Scenes/Old.scene
+
+The Editor should present a virtual Content Browser representing the remote project filesystem.
+
+All operations must be permission-checked and restricted to the project’s root directory.
+
+Never allow arbitrary filesystem access or path traversal.
+
+Storage
+
+Potential architecture:
+
+• PostgreSQL for users, permissions, metadata, resource identities, and version history.
+• Filesystem or object storage for large project assets.
+• Local client cache for frequently used resources.
+• SQLite where appropriate for local metadata.
+
+The cache must not become the authoritative source of project data.
+
+Consider atomic writes, versioning, file validation, and recovery from interrupted transfers.
+
+⸻
+
+8. Collaborative Editing
+
+Multiple users should be able to work on the same project simultaneously.
+
+The architecture should distinguish between Local State and Shared State.
+
+Local State
+
+Each user has their own:
+
+• Camera.
+• Viewport.
+• UI layout.
+• Cursor.
+• Selection.
+• Navigation state.
+
+These should not be unnecessarily synchronized.
+
+Shared State
+
+The following data is shared:
+
+• Scene objects.
+• Transforms.
+• Geometry.
+• Materials.
+• Lighting.
+• Project settings.
+• Assets.
+• Shared editing operations.
+
+Synchronization Model
+
+Use an authoritative server model.
+
+Conceptually:
+
+1. Client sends a command.
+2. Server validates the command and permissions.
+3. Server applies the operation.
+4. Server broadcasts an event.
+5. Connected clients update their local state.
+
+Use WebSocket for persistent real-time communication.
+
+HTTP/REST can handle ordinary project and resource operations.
+
+Avoid transmitting the entire project after every change.
+
+Prefer compact commands, events, and deltas.
+
+Optimistic updates can make interaction feel immediate while the server confirms the final result.
+
+Object Locking
+
+For conflict prevention, implement object-level locking.
+
+When a user edits an object, the server can reserve it for that user.
+
+Other users can see that the object is currently locked.
+
+The system should support lock ownership, expiration, release, and recovery after disconnects.
+
+⸻
+
+9. Project and Filesystem Architecture
+
+A project should be a normal directory, not one monolithic file.
+[08/12/2026 3:04 am] Миша: The user should be able to inspect, copy, move, back up, and manage project resources.
+
+Proposed structure:
+
+MyProject/
+
+• project.engine
+• Scenes/
+ • Main.scene
+ • Menu.scene
+ • Test.scene
+• Assets/
+ • Models/
+ • Textures/
+ • Materials/
+ • Audio/
+ • Fonts/
+• Source/
+ • Scripts/
+ • Modules/
+ • Plugins/
+• Prefabs/
+• Config/
+ • Rendering/
+ • Physics.config
+ • Input.config
+• Build/
+• Cache/
+• Editor/
+
+Project Manifest
+
+project.engine should contain:
+
+• Project name.
+• Project version.
+• Engine version.
+• Default scene.
+• Renderer configuration.
+• Resource directories.
+• Project-level configuration.
+
+TOML or JSON can be evaluated.
+
+Scene Files
+
+Scenes should be independently serializable resources.
+
+A scene should contain:
+
+• Objects.
+• Hierarchy.
+• Components.
+• Transforms.
+• Lighting.
+• Cameras.
+• Environment settings.
+• References to external assets.
+
+Assets themselves should generally remain separate resources.
+
+Resource Identity
+
+Every resource should have a stable UUID.
+
+Do not use file paths or names as the primary identity of resources.
+
+An Asset Registry should map resource identities to their physical locations.
+
+A Dependency Graph should track relationships between resources.
+
+A File Watcher should detect changes made outside the Editor.
+
+The system should safely handle external file modifications without accidentally overwriting them.
+
+Cache
+
+Cache data should be derived and rebuildable.
+
+Deleting the cache must not destroy authoritative project content.
+
+Serialization
+
+Use versioned formats and migration mechanisms.
+
+Saving should be safe:
+
+1. Write to a temporary file.
+2. Validate the serialized data.
+3. Atomically replace the previous file.
+
+⸻
+
+10. AI-Native Architecture
+
+AI should be a first-class capability of the engine, but it must remain a separate optional module.
+
+The engine should function perfectly without AI installed or enabled.
+
+The important principle:
+
+The Engine Core should expose stable interfaces that AI can use directly. AI should not need to control the Editor through mouse and keyboard simulation.
+
+Create a dedicated AI API.
+
+AI API
+
+The AI module should be able to access structured operations for:
+
+• Scene creation.
+• Object creation.
+• Object modification.
+• Geometry generation.
+• Material creation.
+• Lighting.
+• Camera control.
+• Animation.
+• Physics.
+• Collision detection.
+• Scene inspection.
+• Rendering.
+• Asset search.
+
+AI should interact with the engine through commands and structured data.
+
+For example:
+
+create.room(width, height, depth)
+
+create.table(size, material)
+
+scene.get_objects()
+
+scene.get_object_info(object_id)
+
+physics.check_collisions(object_ids)
+
+geometry.modify(object_id, parameters)
+
+renderer.capture_view(camera_id, quality)
+
+These are conceptual API examples, not mandatory final function names.
+
+Token Efficiency
+
+A major goal is minimizing the number of tokens required for AI to create and modify complex scenes.
+
+Do not send the entire scene description to the model on every request.
+
+Instead, implement contextual querying.
+
+For example, the model can request:
+
+• Scene summary.
+• Selected object information.
+• Objects within a spatial region.
+• Objects of a particular type.
+• Relevant dependencies.
+• Collision information.
+• Camera information.
+
+The engine should maintain the complete authoritative scene state.
+
+AI should only receive the context necessary for the current operation.
+
+High-Level and Low-Level Operations
+
+Support two levels of scene manipulation.
+
+High-level:
+
+“Create a modern wooden dining table.”
+
+Low-level:
+
+“Increase the tabletop thickness to 4 centimeters.”
+
+High-level operations should use procedural assets and intelligent geometry generators where possible.
+
+AI should not need to manually create hundreds of primitives for ordinary objects.
+
+Low-level operations must remain available for precision and refinement.
+
+AI Scene Understanding
+
+Objects should have semantic information in addition to technical properties.
+
+For example, an object should not only be represented as:
+
+Mesh + Transform + Material.
+[08/12/2026 3:04 am] Миша: It should optionally have semantic information:
+
+• Object type.
+• Purpose.
+• Description.
+• Tags.
+• Relationships.
+• Functional role.
+• Constraints.
+
+This would allow AI to understand that an object is a dining table located in a kitchen and associated with six chairs.
+
+The semantic system should not replace the actual geometry or scene data.
+
+AI Vision and Inspection
+
+Provide tools for AI to inspect the scene.
+
+Examples:
+
+• capture_view
+• set_camera
+• get_scene_summary
+• get_object_info
+• get_collisions
+• get_bounds
+• raycast
+• get_render_stats
+
+AI should be able to request a screenshot from a specific camera or arbitrary viewpoint.
+
+It should be possible to obtain screenshots extremely quickly using low resolution and simplified rendering.
+
+AI Rendering Mode
+
+Implement a dedicated preview mode optimized for AI analysis.
+
+Potential modes:
+
+1. AI Preview — low resolution, fast rendering.
+2. Geometry Inspection — topology, mesh structure, and geometry visualization.
+3. Physics Debug — colliders, intersections, bounds, and physical constraints.
+4. Material Preview — simplified material evaluation.
+5. Production Render — final-quality rendering.
+
+AI should be able to perform iterative work:
+
+1. Create a scene.
+2. Capture a low-resolution preview.
+3. Analyze the composition.
+4. Modify objects.
+5. Check collisions.
+6. Capture another preview.
+7. Repeat until the scene meets the requirements.
+
+Physics and geometric queries should be preferred over visual inspection when they can provide more accurate answers.
+
+AI Module Structure
+
+A possible module structure:
+
+engine-ai/
+
+• api/
+ • scene/
+ • geometry/
+ • material/
+ • animation/
+ • physics/
+ • rendering/
+• context/
+ • scene_summary/
+ • object_context/
+ • dependency_context/
+ • context_compression/
+• vision/
+ • viewport_capture/
+ • camera_control/
+ • geometry_inspection/
+ • render_analysis/
+• generation/
+ • text_to_3d/
+ • image_to_3d/
+ • texture_generation/
+ • mesh_refinement/
+• execution/
+ • command_executor/
+ • validation/
+ • undo_redo/
+ • permissions/
+• providers/
+ • llm/
+ • vision/
+ • 3d_generation/
+
+AI Providers
+
+Do not hardcode a single AI provider.
+
+Support the possibility of:
+
+• Cloud LLMs.
+• Local LLMs.
+• Vision models.
+• Specialized 3D generation models.
+• Image generation models.
+
+Different models should be used for different tasks.
+
+For example:
+
+• LLM for understanding prompts and planning.
+• Vision model for image analysis.
+• Specialized 3D model for geometry generation.
+• Engine systems for physics, validation, and rendering.
+
+An AI Gateway in the Backend can coordinate these services.
+
+Safety and Execution
+
+AI commands must go through a validated execution layer.
+
+AI must not directly modify arbitrary internal memory or bypass the Engine Core.
+
+Operations should support:
+
+• Validation.
+• Permission checks.
+• Undo/redo.
+• Transactional execution.
+• Error reporting.
+• Reversible modifications where possible.
+
+AI should be able to make complex changes without compromising project integrity.
+
+Text-to-3D and Image-to-3D
+
+The engine should support creation of 3D content from natural language and reference images.
+
+Potential approaches:
+
+• Procedural Geometry.
+• Neural 3D Generation.
+• Image Reconstruction.
+• Hybrid Generation.
+
+The system should support:
+
+• Model creation.
+• Texture generation.
+• Material generation.
+• Geometry refinement.
+• Proportion correction.
+• Topology improvement.
+• Collision generation.
+
+Image-to-3D should support multiple reference images where possible.
+
+The system must distinguish between observed geometry and geometry inferred from incomplete visual information.
+
+⸻
+
+11. Physics System
+
+Physics should be modular and independent from the rendering system.
+
+Potential capabilities:
+
+• Rigid bodies.
+• Collision detection.
+• Collision response.
+• Constraints.
+• Joints.
+• Soft bodies.
+• Cloth.
+• Particles.
+• Fluids.
+• Destruction simulations.
+• Physics debugging.
+
+CPU should be the initial reliable implementation for general rigid-body physics.
+
+GPU acceleration can be introduced for highly parallel simulations when beneficial.
+[08/12/2026 3:04 am] Миша: Avoid unnecessary GPU-to-CPU synchronization.
+
+The physics architecture should support multiple backends in the future.
+
+Physics data should also be accessible through the AI API.
+
+⸻
+
+12. Scripting and Visual Programming
+
+The engine should support multiple approaches to programming.
+
+Rust
+
+Native engine development and performance-critical extensions.
+
+Lua
+
+Potential embedded gameplay scripting language.
+
+Lua can provide:
+
+• Easy gameplay scripting.
+• Modding.
+• Runtime execution.
+• Hot reload.
+• Lightweight scripting.
+
+Heavy computations should remain in Rust.
+
+Visual Scripting
+
+A node-based programming system similar to Unreal Blueprints.
+
+Users should be able to create logic without writing traditional source code.
+
+WASM Plugins
+
+WebAssembly can be evaluated as an option for sandboxed extensions and user-created plugins.
+
+The scripting architecture should remain modular.
+
+⸻
+
+13. Animation and Cinematics
+
+The engine should eventually include a professional animation workflow.
+
+Features:
+
+• Skeletal animation.
+• Rigging.
+• IK.
+• Animation graphs.
+• Blend spaces.
+• Keyframe animation.
+• Procedural animation.
+• Motion blending.
+• Timeline.
+• Sequencer.
+• Camera animation.
+• Cinematic editing.
+
+Users should be able to create both game animations and cinematic sequences in the same project.
+
+⸻
+
+14. Procedural Systems and Simulation
+
+The engine should support visual and procedural workflows.
+
+Potential systems:
+
+• Geometry Nodes.
+• Material Nodes.
+• Animation Nodes.
+• Particle Systems.
+• Procedural Terrain.
+• World Generation.
+• Procedural Materials.
+• Physics Simulations.
+• Volumetric Effects.
+
+These systems should share a consistent node graph architecture where appropriate.
+
+⸻
+
+15. Relativistic Rendering — Distinctive Feature
+
+I want to eventually support an optional rendering mode for scientific and artistic visualization of relativistic phenomena.
+
+This is a distinctive feature, not a requirement for the initial engine release.
+
+Potential capabilities:
+
+• Gravitational lensing.
+• Einstein rings.
+• Black hole visualization.
+• Event horizons.
+• Photon spheres.
+• Accretion disks.
+• Gravitational redshift.
+• Spacetime curvature.
+• Light path bending.
+
+There should potentially be two modes:
+
+Artistic Approximation
+
+Fast post-processing and shader-based effects for visual demonstrations.
+
+Physically Accurate Mode
+
+Ray tracing or ray marching with numerical integration of light geodesics.
+
+For black holes, consider Schwarzschild and eventually Kerr metrics.
+
+Use double precision where needed for scientific calculations and large-scale coordinates.
+
+This system should be optional and isolated from the ordinary renderer.
+
+⸻
+
+16. Mathematics Library
+
+The engine should have a consistent mathematical foundation.
+
+A dedicated math module should include:
+
+• Vec2.
+• Vec3.
+• Vec4.
+• Point2.
+• Point3.
+• Mat3.
+• Mat4.
+• Quaternion.
+• Plane.
+• Ray.
+• AABB.
+• OBB.
+• Sphere.
+• Capsule.
+• Triangle.
+• Frustum.
+• Transform.
+
+Use f32 for most real-time rendering and geometry operations.
+
+Use f64 where precision is important, especially large-world coordinates and scientific/relativistic calculations.
+
+Establish consistent conventions for:
+
+• Matrix layout.
+• Vector multiplication.
+• Multiplication order.
+• Coordinate handedness.
+• Clip-space conventions.
+• Depth range.
+
+Do not mix incompatible conventions across modules.
+
+Keep CPU math structures separate from GPU buffer structures when their alignment requirements differ.
+
+Prioritize correctness and tests before SIMD optimization.
+
+⸻
+
+17. Editor Experience
+
+The Editor should provide a coherent environment rather than a collection of disconnected applications.
+
+The user should be able to switch between different workflows or workspaces:
+
+• Modeling.
+• Sculpting.
+• UV Editing.
+• Materials.
+• Animation.
+• Cinematics.
+• Simulation.
+• Game Development.
+• Rendering.
+• AI Creation.
+
+The same project and scene should be accessible from all workspaces.
+
+The interface should support:
+
+• Customizable layouts.
+• Multiple viewports.
+• Multiple cameras.
+• Scene hierarchy.
+• Content Browser.
+• Inspector.
+[08/12/2026 3:04 am] Миша: • Asset previews.
+• Debugging.
+• Profiling.
+
+The Editor should eventually support plugin-based extensions.
+
+⸻
+
+18. Mobile Support
+
+Mobile should be considered as a real client of the platform, not just a remote desktop viewer.
+
+An iPhone or Android device should be able to:
+
+• Connect to the Backend.
+• Open remote projects.
+• Browse assets.
+• Inspect scenes.
+• Navigate the viewport.
+• Modify supported objects.
+• Adjust cameras.
+• Submit remote rendering jobs.
+• View completed renders.
+• Use AI to create and modify scenes.
+
+Mobile rendering should be available where hardware permits.
+
+Heavy rendering can be delegated to remote Render Workers.
+
+The architecture should account for limited memory, GPU capabilities, battery consumption, and network interruptions.
+
+⸻
+
+19. Security, Stability, and Extensibility
+
+The engine should be designed with security and long-term maintainability in mind.
+
+Important principles:
+
+• No unrestricted filesystem access through remote APIs.
+• Permission checks for shared resources.
+• Validated AI commands.
+• Safe serialization and deserialization.
+• Versioned project formats.
+• Resource identity through UUIDs.
+• Atomic saving.
+• Recoverable operations.
+• Clear error handling.
+• Plugin isolation where possible.
+• Explicit backend authentication.
+• Stable public APIs.
+
+The engine should not become tightly coupled to one AI provider, rendering backend, physics library, or Editor implementation.
+
+⸻
+
+20. Development Philosophy and Priorities
+
+This is an ambitious long-term project.
+
+Do not attempt to implement all of the features at once.
+
+Do not prematurely optimize or create unnecessary abstractions.
+
+Do not introduce microservices without a concrete need.
+
+Do not tightly couple the Editor, AI, Backend, and Runtime.
+
+Prefer clear module boundaries and stable interfaces.
+
+The most important architectural decisions should be made early, because changing the foundations later could require rewriting major parts of the engine.
+
+However, not every future feature needs to be fully implemented or even designed in detail today.
+
+The goal is to make the architecture extensible enough that these systems can be introduced without fundamentally rewriting the Engine Core.
+
+Suggested High-Level Development Order
+
+Phase 1 — Foundation
+
+• Workspace and module structure.
+• Core math.
+• Platform abstraction.
+• Window and input.
+• Renderer foundation.
+• Scene graph.
+• ECS.
+• Serialization.
+
+Phase 2 — Basic Editor
+
+• Viewport.
+• Scene hierarchy.
+• Inspector.
+• Transform editing.
+• Content Browser.
+• Project and scene management.
+
+Phase 3 — Geometry and Assets
+
+• Mesh system.
+• Asset Registry.
+• Resource UUIDs.
+• Import pipeline.
+• Basic materials.
+• Procedural geometry.
+
+Phase 4 — Runtime
+
+• Application execution.
+• Physics integration.
+• Input.
+• Scripting.
+• Packaging.
+
+Phase 5 — Advanced Creation
+
+• Animation.
+• Rigging.
+• Node graphs.
+• Advanced geometry.
+• Simulation.
+• Cinematics.
+
+Phase 6 — Backend
+
+• Authentication.
+• Remote project storage.
+• Project File API.
+• Client connections.
+• Synchronization.
+• Object locking.
+
+Phase 7 — Distributed Rendering
+
+• Render Jobs.
+• Render Workers.
+• Remote GPU execution.
+• Render Queue.
+• Result storage.
+
+Phase 8 — AI Integration
+
+• AI API.
+• Scene querying.
+• Structured command execution.
+• AI preview rendering.
+• Physics inspection.
+• Text-to-3D.
+• Image-to-3D.
+• Scene generation and refinement.
+
+Phase 9 — Advanced Systems
+
+• Mobile clients.
+• Collaborative workflows.
+• Render farm scaling.
+• Advanced rendering.
+• Relativistic rendering.
+• Scientific visualization.
+
+These phases are a suggested direction, not a rigid implementation schedule. Some foundational interfaces should be designed earlier to prevent expensive architectural changes.
+
+⸻
+
+21. Instructions for AI Development Assistant
+
+You are helping develop this engine.
+
+Your responsibility is to understand the entire architecture and help build it incrementally.
+
+Before implementing major systems:
+
+1. Inspect the existing repository.
+2. Understand the current module structure.
+3.
+[08/12/2026 3:04 am] Миша: Identify existing implementations and dependencies.
+4. Compare the current architecture with this vision.
+5. Identify architectural problems and missing interfaces.
+6. Propose a clear implementation plan.
+7. Explain important technical trade-offs.
+
+Do not rewrite existing systems simply because a different implementation seems more convenient.
+
+Do not generate enormous amounts of code without first understanding the architecture.
+
+When implementing a feature:
+
+• Keep module boundaries clear.
+• Avoid unnecessary dependencies.
+• Use idiomatic Rust.
+• Write tests for foundational functionality.
+• Document public interfaces.
+• Consider performance without sacrificing correctness.
+• Preserve compatibility where possible.
+• Explain important architectural decisions.
+
+Distinguish between:
+
+• Features required for the initial engine.
+• Architecture that should anticipate future features.
+• Optional advanced systems.
+
+Do not implement every feature in this document immediately.
+
+First establish a technically sound foundation.
+
+The ultimate goal is to create a unified, modular, AI-native 3D creation platform where professional modeling, rendering, simulation, game development, collaboration, remote computing, and AI-assisted creation all operate within one coherent ecosystem.
+
+Core philosophy: One project. One engine. Multiple devices. Distributed computing. AI-native creation.

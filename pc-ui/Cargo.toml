@@ -1,0 +1,10 @@
+[package]
+name = "ultimate-engine-pc-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ultimate-engine-core = { path = "../engine-core" }
+ultimate-engine-render = { path = "../render" }
+eframe = { version = "0.32", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+
