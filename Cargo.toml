@@ -1,4 +1,33 @@
 [workspace]
-members = ["engine-core", "render", "pc-ui"]
+members = ["engine-core"]
+default-members = ["engine-core"]
 resolver = "3"
-default-members = ["pc-ui"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+
+[workspace.dependencies]
+ultimate-engine-core = { path = "engine-core" }
+ultimate-engine-render = { path = "render" }
+ultimate-engine-runtime = { path = "runtime" }
+ultimate-engine-script = { path = "script" }
+ultimate-engine-ai = { path = "ai-api" }
+ultimate-engine-player = { path = "player" }
+
+base64 = "0.22"
+bytemuck = { version = "1", features = ["derive"] }
+eframe = { version = "0.32", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+glam = { version = "0.33", features = ["serde"] }
+indexmap = { version = "2", features = ["serde"] }
+mlua = { version = "0.12", features = ["lua54", "vendored"] }
+png = "0.18"
+pollster = "0.4"
+rapier3d = "0.36"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+wgpu = "25"
+
+[profile.dev.package."*"]
+opt-level = 2
