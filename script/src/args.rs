@@ -597,10 +597,14 @@ pub struct Surface {
 
 impl Surface {
     pub fn take(args: &mut Args, scope: &mut Scope) -> Result<Self, String> {
-        let text = args.take("color");
+        let mut base = args.take("mat");
+        // `mat=#rrggbb` works too, so generator colour parameters take either.
+        let text = args
+            .take("color")
+            .or_else(|| base.take_if(|b| b.starts_with('#')));
         let color = text.as_deref().map(color).transpose()?;
         Ok(Self {
-            base: args.take("mat"),
+            base,
             color,
             color_name: text.filter(|t| Material::preset(t).is_some()),
             roughness: args.float("rough", scope)?,

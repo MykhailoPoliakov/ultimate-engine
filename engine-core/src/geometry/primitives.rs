@@ -167,15 +167,18 @@ pub fn sphere(radius: f32, segments: u32) -> PolyMesh {
     revolve(&profile, segments, false)
 }
 
-/// Cylinder, truncated cone or cone (`top_radius == 0`).
+/// Cylinder, truncated cone or cone (`top_radius == 0`). Caps are single
+/// polygons so they can be inset and extruded.
 pub fn cylinder(radius: f32, top_radius: f32, height: f32, segments: u32) -> PolyMesh {
     let h = height * 0.5;
-    let mut profile = vec![Vec2::new(0.0, -h), Vec2::new(radius, -h)];
+    let segments = segments.max(3);
+    let side = [Vec2::new(radius, -h), Vec2::new(top_radius, h)];
+    let mut mesh = revolve(&side, segments, false);
+    mesh.faces.push((0..segments).rev().collect());
     if top_radius > 0.0 {
-        profile.push(Vec2::new(top_radius, h));
+        mesh.faces.push((segments..2 * segments).collect());
     }
-    profile.push(Vec2::new(0.0, h));
-    revolve(&profile, segments, false)
+    mesh
 }
 
 /// `height` is the total length including both caps.

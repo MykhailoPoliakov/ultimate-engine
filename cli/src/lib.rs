@@ -1,5 +1,6 @@
 //! The `ult` command line tool.
 
+pub mod engine;
 pub mod shell;
 
 use std::path::{Path, PathBuf};

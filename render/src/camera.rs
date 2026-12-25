@@ -137,16 +137,27 @@ impl OrbitCamera {
         View::look_at(self.target + self.offset(), self.target, self.fov)
     }
 
-    /// Centres the box and backs away until it fits.
+    /// Centres the box and backs away until every corner fits.
     pub fn frame(&mut self, bounds: Aabb, aspect: f32) {
         if bounds.is_empty() {
             return;
         }
         self.target = bounds.center();
         let half = (self.fov.to_radians() * 0.5).min(FRAC_PI_2 - 0.01);
-        let horizontal = (half.tan() * aspect).atan();
-        let radius = bounds.radius().max(0.25);
-        self.distance = radius / half.min(horizontal).sin() * 1.02;
+        let (tan_y, tan_x) = (half.tan(), half.tan() * aspect.max(1e-3));
+        let forward = -self.offset().normalize_or(Vec3::Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(forward);
+        let distance = bounds
+            .corners()
+            .into_iter()
+            .map(|corner| {
+                let p = corner - self.target;
+                let across = (p.dot(right).abs() / tan_x).max(p.dot(up).abs() / tan_y);
+                across - p.dot(forward)
+            })
+            .fold(0.0f32, f32::max);
+        self.distance = (distance * 1.08).max(0.5);
     }
 
     /// Named viewpoints used by the editor and AI previews.

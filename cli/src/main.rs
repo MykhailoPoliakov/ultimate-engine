@@ -3,15 +3,24 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ultimate_engine_cli::shell::{self, Shell};
+use ultimate_engine_core::Project;
 
 const USAGE: &str = "\
 ult <command> ...
 
   new <project>                 create a project (name it *.ult for one file)
   cd <project>                  open a shell inside it (also: ult <project>)
-  <cmd> <project> [args]        run one shell command, e.g. ult ls game.ult Scenes
+  <cmd> <project> [args]        one shell command, e.g. ult ls game.ult Scenes
   pack <folder> [file.ult]      folder -> single file
   unpack <file.ult> [folder]    single file -> folder
+
+  do <project> <statement>      one scene statement, e.g. ult do g.ult table t
+  run <project> <file.ues|->    run a script file
+  render <project> [-o x.png] [--from iso] [--mode ids] [--size 960]
+  sim <project> [plan]          play headless, e.g. ult sim g.ult 2:right
+  play <project>                play in a window
+  ask <project> <request>       let an AI model build it (see UE_AI_* variables)
+  mcp [project]                 serve AI agents over the Model Context Protocol
   help";
 
 fn repl(path: &Path) -> Result<(), String> {
@@ -68,8 +77,18 @@ fn run(args: &[String]) -> Result<(), String> {
             "{}",
             ultimate_engine_cli::convert(&path(0)?, path(1).ok(), force)?
         ),
-        _ if Path::new(command).exists() => repl(Path::new(command))?,
-        _ => {
+        other => {
+            if let Some(result) = ultimate_engine_cli::engine::command(other, rest) {
+                let out = result?;
+                if !out.is_empty() {
+                    println!("{out}");
+                }
+                return Ok(());
+            }
+            // Commands win over folders of the same name, such as `render`.
+            if rest.is_empty() && Project::exists(Path::new(other)) {
+                return repl(Path::new(other));
+            }
             let (project, rest) = rest
                 .split_first()
                 .ok_or_else(|| format!("unknown command '{command}'\n{USAGE}"))?;

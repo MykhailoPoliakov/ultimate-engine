@@ -1,0 +1,19 @@
+# A small landscape scattered from generators.
+project "Village"
+env sky=#4f7fc0 horizon=#c8d8e8 ambient=0.75
+plane ground size=60,60 mat=grass
+house h1 at=-5,0,-3 rot=25
+house h2 at=5,0,-5 rot=-20 wall=sand roof=brick
+house h3 at=2,0,6 rot=195 wall=white
+def lane len=12
+  plane path size=2,$len at=0,0.01,0 mat=sand
+end
+lane main at=0,0,0 rot=15 len=18
+scatter woods pine n=26 area=44,12 at=0,0,-18 seed=4
+scatter grove tree n=10 area=12,14 at=-15,0,4 seed=9
+scatter rocks rock n=12 area=30,30 seed=11
+grid flowers bush count=4,1 spacing=1.6 at=9,0,3
+car taxi at=1.5,0,1.5 rot=20 color=yellow
+fence f l=8 at=-6,0,3
+light sun dir=-0.6,-0.8,-0.4 power=3
+camera overview at=16,14,20 look=0,0,-2 fov=42

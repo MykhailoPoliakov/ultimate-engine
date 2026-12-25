@@ -238,6 +238,7 @@ pub fn build(
     quality: Quality,
 ) -> Result<PolyMesh, String> {
     let mut mesh = geometry.tessellate(quality);
+    let mut selection = Vec::new();
     for modifier in modifiers {
         // Check growth before doing the work, not after.
         let growth = match modifier {
@@ -249,7 +250,7 @@ pub fn build(
         if mesh.faces.len().saturating_mul(growth) > MAX_FACES {
             return Err(format!("modifiers would exceed {MAX_FACES} faces"));
         }
-        mesh = modifier.apply(mesh);
+        mesh = modifier.apply(mesh, &mut selection);
     }
     Ok(mesh)
 }
@@ -387,6 +388,39 @@ mod tests {
         }]);
         assert_eq!(extruded.max.y, 1.5);
         assert_eq!(extruded.min.y, -0.5);
+    }
+
+    #[test]
+    fn inset_then_extrude_raises_only_the_inner_face() {
+        let cube = Geometry::Box {
+            size: Vec3::ONE,
+            bevel: 0.0,
+        };
+        let mods = [
+            Modifier::Inset {
+                direction: Vec3::Y,
+                amount: 0.5,
+            },
+            Modifier::Extrude {
+                direction: Vec3::Y,
+                distance: 1.0,
+            },
+        ];
+        let mesh = build(&cube, &mods, Quality::LOW).unwrap();
+        let top: Vec<_> = mesh.positions.iter().filter(|p| p.y > 1.0).collect();
+        assert_eq!(top.len(), 4);
+        assert!(top.iter().all(|p| p.x.abs() <= 0.25 + 1e-4), "{top:?}");
+    }
+
+    #[test]
+    fn twisting_a_plain_box_adds_the_loops_it_needs() {
+        let column = Geometry::Box {
+            size: Vec3::new(1.0, 3.0, 1.0),
+            bevel: 0.0,
+        };
+        let mesh = build(&column, &[Modifier::Twist { degrees: 90.0 }], Quality::LOW).unwrap();
+        assert!(mesh.positions.iter().any(|p| p.y.abs() < 1e-4));
+        assert!(mesh.faces.len() >= 6 * 64);
     }
 
     #[test]

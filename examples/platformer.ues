@@ -1,0 +1,33 @@
+# A 3D platformer: collect every coin, avoid the lava, ride the lift.
+project "Coin runner"
+env sky=#35508a horizon=#d08860 ambient=0.7 gravity=14
+
+box start size=8,1,6 at=0,-0.5,0 mat=grass
+hero me at=-2,0,0 player=6 jump=2.2 color=blue
+
+for i 3
+  coin c at={i*1.2},0,0
+end
+
+box lava size=4,0.4,6 at=6,-0.8,0 mat=lava hazard
+box step size=1.4,0.4,2 at=5,0.2,0 mat=stone
+box step2 size=1.4,0.4,2 at=7.4,0.8,0 mat=stone
+box isle size=5,1,5 at=11.5,0.5,0 mat=grass
+coin air at=5,0.5,0
+coin air2 at=7.4,1.1,0
+
+box lift size=2,0.3,2 at=15.5,0.7,0 mat=wood move=0,3,0 period=5
+box summit size=5,1,5 at=19.5,3.4,0 mat=snow
+coin top1 at=19,3.9,1.2
+coin top2 at=19,3.9,-1.2
+
+sphere blade r=0.45 at=11.5,1.45,-2 mat=red hazard patrol=11.5,1.45,2 speed=2.5
+cylinder pole r=0.1 h=2 at=21,4.9,0 mat=metal
+box flag size=0.9,0.55,0.05 at=21.5,5.6,0 mat=neon goal
+
+pine p1 at=-3,0,-2.2
+rock r1 at=-3,0,2 r=0.4
+tree t1 at=13,1,-1.8 h=1.2 r=0.6
+
+camera chase at=-2,5,9 follow=me offset=0,4.5,9
+light sun dir=-0.3,-1,-0.5

@@ -40,7 +40,7 @@ files   ls [-l] [path]   tree [path]   cd <path>   pwd   cat <path>
         cp <from> <to>   mv <from> <to>   rm [-r] <path>   mkdir <path>
         write <file> <text>   edit <file>   find <text>   grep <text> [path]
 disk    add <disk-file> [path]   extract <path> [disk-file]
-project info   help   exit
+project info   do <scene statement>   help   exit
 A .scene file opens like a folder: its nodes are entries you can cat, mv
 (rename or reparent), cp, rm and mkdir (new group).";
 
@@ -292,6 +292,14 @@ impl Shell {
 
         Ok(match command.as_str() {
             "help" => HELP.to_owned(),
+            "do" => {
+                let words: Vec<String> = words[1..].to_vec();
+                crate::engine::run_script(
+                    &self.root.to_string_lossy(),
+                    &crate::engine::statement(&words),
+                    None,
+                )?
+            }
             "pwd" => format!("/{}", self.cwd.join("/")),
             "cd" => {
                 let target = if args.is_empty() { "/" } else { path };

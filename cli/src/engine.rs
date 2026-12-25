@@ -1,0 +1,211 @@
+//! `ult` commands that run the engine on a project.
+
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+
+use ultimate_engine_ai::mcp::Server;
+use ultimate_engine_ai::{OpenAiCompatible, Preview, Shot, ask};
+use ultimate_engine_core::Project;
+use ultimate_engine_render::RenderMode;
+use ultimate_engine_script::Session;
+
+/// Options written as `--name value`; `-o` is short for `--out`.
+pub struct Options {
+    pub words: Vec<String>,
+    named: Vec<(String, String)>,
+}
+
+impl Options {
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut words = Vec::new();
+        let mut named = Vec::new();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let name = match arg.as_str() {
+                "-o" => Some("out"),
+                a => a.strip_prefix("--"),
+            };
+            match name {
+                Some(name) => {
+                    let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
+                    named.push((name.to_owned(), value.clone()));
+                }
+                None => words.push(arg.clone()),
+            }
+        }
+        Ok(Self { words, named })
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.named
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn check(&self, known: &[&str]) -> Result<(), String> {
+        match self
+            .named
+            .iter()
+            .find(|(n, _)| !known.contains(&n.as_str()))
+        {
+            Some((name, _)) => Err(format!("unknown option --{name}")),
+            None => Ok(()),
+        }
+    }
+}
+
+struct Opened {
+    project: Project,
+    session: Session,
+}
+
+fn open(path: &str, scene: Option<&str>) -> Result<Opened, String> {
+    let (project, world) = Project::open(path).map_err(|e| e.to_string())?;
+    let mut session = Session::new(world);
+    if let Some(name) = scene {
+        session.scene = session
+            .world
+            .scene_named(name)
+            .ok_or_else(|| format!("no scene '{name}'"))?
+            .id;
+    }
+    Ok(Opened { project, session })
+}
+
+impl Opened {
+    fn save_if_changed(&mut self) -> Result<(), String> {
+        if self.session.history.changes() > 0 {
+            self.project
+                .save(&self.session.world, false)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs a script on a project and saves the result.
+pub fn run_script(path: &str, script: &str, scene: Option<&str>) -> Result<String, String> {
+    let mut opened = open(path, scene)?;
+    let report = opened.session.run(script).map_err(|e| e.to_string())?;
+    opened.save_if_changed()?;
+    Ok(report.text())
+}
+
+/// Joins words back into one statement, quoting those with spaces.
+pub fn statement(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|w| {
+            if !w.contains(char::is_whitespace) {
+                w.clone()
+            } else if let Some((key, value)) = w.split_once('=') {
+                format!("{key}=\"{value}\"")
+            } else {
+                format!("\"{w}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Returns `None` when `command` is not an engine command.
+pub fn command(command: &str, args: &[String]) -> Option<Result<String, String>> {
+    let known = ["run", "do", "sim", "render", "play", "ask", "mcp"];
+    known.contains(&command).then(|| execute(command, args))
+}
+
+fn execute(command: &str, args: &[String]) -> Result<String, String> {
+    let options = Options::parse(args)?;
+    let scene = options.get("scene");
+    let word = |i: usize, what: &str| {
+        options
+            .words
+            .get(i)
+            .map(String::as_str)
+            .ok_or_else(|| format!("{command}: missing {what}"))
+    };
+    match command {
+        "run" => {
+            options.check(&["scene"])?;
+            let file = word(1, "script file (or - for stdin)")?;
+            let script = if file == "-" {
+                let mut text = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut text)
+                    .map_err(|e| e.to_string())?;
+                text.trim_start_matches('\u{feff}').to_owned()
+            } else {
+                std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?
+            };
+            run_script(word(0, "project")?, &script, scene)
+        }
+        "do" | "sim" => {
+            options.check(&["scene"])?;
+            let path = word(0, "project")?;
+            let mut words = options.words[1..].to_vec();
+            if command == "sim" {
+                words.insert(0, "sim".into());
+            }
+            run_script(path, &statement(&words), scene)
+        }
+        "render" => {
+            options.check(&["scene", "out", "from", "mode", "size", "target"])?;
+            let opened = open(word(0, "project")?, scene)?;
+            let width: u32 = match options.get("size") {
+                Some(s) => s.parse().map_err(|_| "--size is a width in pixels")?,
+                None => 960,
+            };
+            let mode = options.get("mode").map_or(Ok(RenderMode::Shaded), |m| {
+                RenderMode::parse(m).ok_or("--mode is shaded, ids, wire or normals")
+            })?;
+            let shot = Shot {
+                from: options.get("from").unwrap_or("iso").to_owned(),
+                mode,
+                target: options.get("target").map(str::to_owned),
+                width,
+                height: width * 3 / 4,
+            };
+            let (image, legend) = Preview::default().capture(&opened.session, &shot)?;
+            let out = options.get("out").unwrap_or("render.png");
+            std::fs::write(out, image.png()?).map_err(|e| format!("{out}: {e}"))?;
+            Ok(format!("wrote {out}\n{legend}").trim_end().to_owned())
+        }
+        "play" => {
+            options.check(&["scene"])?;
+            let opened = open(word(0, "project")?, scene)?;
+            ultimate_engine_player::run(opened.session.world.clone(), opened.session.scene)?;
+            Ok(String::new())
+        }
+        "ask" => {
+            options.check(&["scene"])?;
+            let mut opened = open(word(0, "project")?, scene)?;
+            let request = options.words[1..].join(" ");
+            if request.is_empty() {
+                return Err("ask: what should be built?".into());
+            }
+            let provider = OpenAiCompatible::from_env()?;
+            let answer = ask(&provider, &mut opened.session, &request)?;
+            opened.save_if_changed()?;
+            Ok(answer)
+        }
+        "mcp" => {
+            options.check(&["root"])?;
+            let root = match options.get("root") {
+                Some(root) => PathBuf::from(root),
+                None => std::env::current_dir().map_err(|e| e.to_string())?,
+            };
+            let mut server = Server::new(&root);
+            if let Some(path) = options.words.first() {
+                // A project named on the command line may live anywhere.
+                server.open(root.join(Path::new(path)))?;
+            }
+            server
+                .serve(BufReader::new(std::io::stdin()), std::io::stdout().lock())
+                .map_err(|e| e.to_string())?;
+            Ok(String::new())
+        }
+        _ => unreachable!("listed in command()"),
+    }
+}

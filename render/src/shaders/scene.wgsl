@@ -180,7 +180,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sky_light = mix(g.sky_horizon.rgb * 0.5, g.sky_top.rgb + g.sky_horizon.rgb, up) * ambient;
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let reflected = reflect(-v, n);
-    let mirror = mix(sky_color(reflected) + vec3<f32>(0.05), sky_light, roughness);
+    // Two soft studio lights keep metals readable under dull skies.
+    let studio = pow(max(dot(reflected, normalize(vec3<f32>(-0.4, 0.6, 0.7))), 0.0), 6.0) * 0.7
+        + pow(max(dot(reflected, normalize(vec3<f32>(0.8, 0.25, -0.5))), 0.0), 12.0) * 0.5;
+    let mirror = mix(sky_color(reflected) + vec3<f32>(0.08 + studio), sky_light + vec3<f32>(0.08), roughness);
     color += base * (1.0 - metallic) * sky_light;
     color += f0 * mirror * (1.0 - roughness * 0.5) * (ambient + 0.4);
     color += base * in.params.z;

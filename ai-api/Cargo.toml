@@ -1,0 +1,18 @@
+[package]
+name = "ultimate-engine-ai"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["http"]
+## The OpenAI compatible provider. Without it only the MCP server and previews.
+http = ["dep:ureq"]
+
+[dependencies]
+base64.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+ultimate-engine-core.workspace = true
+ultimate-engine-render.workspace = true
+ultimate-engine-script.workspace = true
+ureq = { workspace = true, optional = true }
