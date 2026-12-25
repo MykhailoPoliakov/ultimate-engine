@@ -1,10 +1,15 @@
 [package]
 name = "ultimate-engine-pc-ui"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-ultimate-engine-core = { path = "../engine-core" }
-ultimate-engine-render = { path = "../render" }
-eframe = { version = "0.32", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
-
+eframe.workspace = true
+glam.workspace = true
+rfd.workspace = true
+ultimate-engine-ai.workspace = true
+ultimate-engine-core.workspace = true
+ultimate-engine-player.workspace = true
+ultimate-engine-render.workspace = true
+ultimate-engine-runtime.workspace = true
+ultimate-engine-script.workspace = true

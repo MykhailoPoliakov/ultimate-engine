@@ -94,7 +94,7 @@ fn editing_is_copy_on_write_and_reaches_into_groups() {
         .filter(|n| {
             n.material
                 .and_then(|m| s.world.material(m))
-                .is_some_and(|m| m.name.contains("c123456"))
+                .is_some_and(|m| m.name.ends_with("123456"))
         })
         .count();
     assert_eq!(painted, 5);

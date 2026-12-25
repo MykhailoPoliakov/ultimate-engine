@@ -1,240 +1,707 @@
-//! User interface functionality for Ultimate Engine.
-//!
-//! The UI is a client of the engine core: it owns an engine app, asks the renderer
-//! to draw the current world, and presents the result inside a viewport window.
+//! The desktop editor. It is a client of the engine: all state lives in a
+//! scripting session on a core world, and the viewport shows the renderer.
 
-use eframe::{egui, wgpu};
-mod editor_state;
+mod bottom;
+mod editor;
+mod gizmo;
+mod hierarchy;
+mod inspector;
+mod viewport;
 
-use editor_state::EditorState;
-use ultimate_engine_core::api::basic::Vector3;
-use ultimate_engine_render::{OrbitCamera, Renderer};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-pub struct EditorApp {
-    editor: EditorState,
-    renderer: Renderer,
-    camera: OrbitCamera,
-    texture_id: Option<(u64, egui::TextureId)>,
-    error: Option<String>,
+use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText};
+use ultimate_engine_core::storage::EXTENSION;
+use ultimate_engine_core::{Project, World};
+use ultimate_engine_render::RenderMode;
+
+pub use editor::Editor;
+
+use bottom::Bottom;
+use gizmo::Tool;
+use hierarchy::{Hierarchy, Request};
+use viewport::Viewport;
+
+const EXAMPLES: [(&str, &str); 4] = [
+    (
+        "Dining room",
+        include_str!("../../examples/dining_room.ues"),
+    ),
+    ("Village", include_str!("../../examples/village.ues")),
+    (
+        "Platformer game",
+        include_str!("../../examples/platformer.ues"),
+    ),
+    (
+        "Modelling showcase",
+        include_str!("../../examples/showcase.ues"),
+    ),
+];
+
+/// Actions that would discard unsaved work.
+#[derive(Clone)]
+enum Action {
+    New,
+    Open(PathBuf),
+    Example(&'static str),
+    Quit,
+}
+
+struct Watch {
+    checked: Instant,
+    fingerprint: u64,
+    conflict: Vec<String>,
+}
+
+struct EditorApp {
+    editor: Editor,
+    viewport: Viewport,
+    hierarchy: Hierarchy,
+    bottom: Bottom,
+    confirm: Option<Action>,
+    allow_close: bool,
+    watch: Watch,
+    title: String,
+}
+
+/// Changes whenever any project file is touched, without reading contents.
+fn fingerprint(root: &Path) -> u64 {
+    fn visit(path: &Path, hasher: &mut DefaultHasher) {
+        let Ok(metadata) = path.metadata() else {
+            return;
+        };
+        if metadata.is_dir() {
+            let Ok(entries) = path.read_dir() else {
+                return;
+            };
+            for entry in entries.flatten() {
+                visit(&entry.path(), hasher);
+            }
+        } else {
+            path.hash(hasher);
+            metadata.len().hash(hasher);
+            metadata.modified().ok().hash(hasher);
+        }
+    }
+    let mut hasher = DefaultHasher::new();
+    if root.is_file() {
+        visit(root, &mut hasher);
+    } else {
+        for part in ["project.engine", "Scenes", "Assets", "Source"] {
+            visit(&root.join(part), &mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    let panel = Color32::from_rgb(28, 30, 36);
+    visuals.panel_fill = panel;
+    visuals.window_fill = panel;
+    visuals.extreme_bg_color = Color32::from_rgb(19, 20, 25);
+    visuals.faint_bg_color = Color32::from_rgb(34, 36, 43);
+    visuals.selection.bg_fill = Color32::from_rgb(52, 100, 190);
+    visuals.selection.stroke.color = Color32::from_rgb(215, 230, 255);
+    visuals.hyperlink_color = Color32::from_rgb(120, 170, 255);
+    let rounding = egui::CornerRadius::same(5);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = rounding;
+    }
+    ctx.set_visuals(visuals);
+    ctx.style_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        style.spacing.button_padding = egui::vec2(7.0, 3.0);
+    });
 }
 
 impl EditorApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let render_state = cc
+    fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Result<Self, String> {
+        theme(&cc.egui_ctx);
+        let state = cc
             .wgpu_render_state
             .as_ref()
-            .expect("eframe must use the wgpu backend");
-        Self {
-            editor: EditorState::new().expect("create initial world"),
-            renderer: Renderer::new(&render_state.device),
-            camera: OrbitCamera::default(),
-            texture_id: None,
-            error: None,
+            .ok_or("the editor needs the wgpu backend")?;
+        let mut app = Self {
+            editor: Editor::starter(),
+            viewport: Viewport::new(state),
+            hierarchy: Hierarchy::default(),
+            bottom: Bottom::default(),
+            confirm: None,
+            allow_close: false,
+            watch: Watch {
+                checked: Instant::now(),
+                fingerprint: 0,
+                conflict: Vec::new(),
+            },
+            title: String::new(),
+        };
+        if let Some(path) = start {
+            if path.extension().is_some_and(|e| e == "ues") {
+                match std::fs::read_to_string(&path) {
+                    Ok(script) => app.load_script(&script),
+                    Err(e) => app.editor.error(format!("{}: {e}", path.display())),
+                }
+            } else if Project::exists(&path) {
+                app.perform(Action::Open(path), &cc.egui_ctx);
+            } else {
+                let result = app.editor.save_as(path);
+                app.editor.report(result);
+                app.remember_disk();
+            }
+        }
+        app.editor
+            .info("welcome: type `help` here, or use the Add menu");
+        Ok(app)
+    }
+
+    /// Replaces the project with a fresh one built by a script.
+    fn load_script(&mut self, script: &str) {
+        self.editor = Editor::new(World::new("untitled"));
+        if self.editor.run(script) {
+            self.editor.selection.clear();
+        }
+        self.viewport.focus(&self.editor);
+    }
+
+    fn remember_disk(&mut self) {
+        self.watch.fingerprint = self.editor.path().map_or(0, fingerprint);
+        self.watch.conflict.clear();
+    }
+
+    /// Reloads when another program, such as an AI agent, changes the project.
+    fn watch_disk(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(Duration::from_secs(1));
+        if self.editor.game.is_some() || self.watch.checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.watch.checked = Instant::now();
+        let Some(path) = self.editor.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let now = fingerprint(&path);
+        if now == self.watch.fingerprint {
+            return;
+        }
+        self.watch.fingerprint = now;
+        let changed = self.editor.external_changes();
+        if changed.is_empty() {
+            return;
+        }
+        if self.editor.dirty() {
+            self.watch.conflict = changed;
+        } else {
+            let result = self.editor.open(path);
+            if self.editor.report(result).is_some() {
+                self.editor.info("reloaded changes made outside the editor");
+                self.remember_disk();
+            }
         }
     }
 
-    fn hierarchy(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Scene");
-        if ui.button("Add cube").clicked() {
-            match self.editor.add_cube() {
-                Ok(()) => self.error = None,
-                Err(error) => self.error = Some(error.to_string()),
+    /// Runs an action, asking first if it would lose changes.
+    fn request(&mut self, action: Action, ctx: &egui::Context) {
+        if self.editor.dirty() {
+            self.confirm = Some(action);
+        } else {
+            self.perform(action, ctx);
+        }
+    }
+
+    fn perform(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::New => {
+                self.editor.new_project();
+                self.viewport.focus(&self.editor);
+            }
+            Action::Open(path) => {
+                let result = self.editor.open(path);
+                self.editor.report(result);
+                self.viewport.focus(&self.editor);
+            }
+            Action::Example(script) => self.load_script(script),
+            Action::Quit => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        self.remember_disk();
+    }
+
+    /// Returns whether the project ended up saved.
+    fn save(&mut self) -> bool {
+        let saved = match self.editor.save(false) {
+            Ok(true) => true,
+            Ok(false) => self.save_as(true),
+            Err(e) => {
+                self.editor.error(e.to_string());
+                self.watch.conflict = self.editor.external_changes();
+                return false;
+            }
+        };
+        if saved {
+            self.remember_disk();
         }
-        ui.separator();
-        let world = self.editor.app.world();
-        let scene = world
-            .get_scene(self.editor.scene)
-            .expect("editor scene exists");
-        ui.label(scene.name());
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for placement in scene.placements() {
-                let object = world
-                    .get_object(placement.object())
-                    .expect("placement object exists");
-                let label = format!("{} ({})", object.name(), placement.id().get());
-                if ui
-                    .selectable_label(self.editor.selected == Some(placement.id()), label)
-                    .clicked()
-                {
-                    self.editor.selected = Some(placement.id());
+        saved
+    }
+
+    fn save_as(&mut self, packed: bool) -> bool {
+        let dialog = rfd::FileDialog::new();
+        let path = if packed {
+            dialog
+                .set_file_name(format!("{}.{EXTENSION}", self.editor.world().name))
+                .add_filter("Ultimate Engine project", &[EXTENSION])
+                .save_file()
+        } else {
+            dialog.set_title("Choose an empty folder").pick_folder()
+        };
+        let Some(path) = path else { return false };
+        let result = self.editor.save_as(path);
+        let saved = self.editor.report(result).is_some();
+        self.remember_disk();
+        saved
+    }
+
+    fn open_dialog(&mut self, packed: bool, ctx: &egui::Context) {
+        let dialog = rfd::FileDialog::new();
+        let path = if packed {
+            dialog
+                .add_filter("Ultimate Engine project", &[EXTENSION])
+                .pick_file()
+        } else {
+            dialog.pick_folder()
+        };
+        if let Some(path) = path {
+            self.request(Action::Open(path), ctx);
+        }
+    }
+
+    /// Where new things appear: under the middle of the view, on the floor.
+    fn drop_point(&self) -> (f32, f32) {
+        let t = self.viewport.camera.target;
+        let round = |v: f32| (v * 4.0).round() / 4.0;
+        (round(t.x), round(t.z))
+    }
+
+    fn add(&mut self, statement: &str, height: f32) {
+        let (x, z) = self.drop_point();
+        self.editor.run(&format!("{statement} at={x},{height},{z}"));
+    }
+
+    fn add_menu(&mut self, ui: &mut egui::Ui) {
+        let shapes: [(&str, &str, f32); 8] = [
+            ("📦 Box", "box", 0.5),
+            ("⚪ Sphere", "sphere", 0.5),
+            ("Cylinder", "cylinder", 0.5),
+            ("Cone", "cone", 0.5),
+            ("Capsule", "capsule", 0.6),
+            ("Torus", "torus", 0.15),
+            ("Plane", "plane size=4,4", 0.0),
+            ("Wedge", "wedge", 0.5),
+        ];
+        for (label, statement, height) in shapes {
+            if ui.button(label).clicked() {
+                self.add(statement, height);
+                ui.close();
+            }
+        }
+        ui.menu_button("Curves and organic", |ui| {
+            for (label, statement, height) in [
+                (
+                    "Lathe (vase)",
+                    "lathe vase profile=0,0|0.3,0|0.4,0.3|0.15,0.7|0.22,0.9|0.18,0.9|0,0.75",
+                    0.0,
+                ),
+                (
+                    "Tube",
+                    "tube path=0,0,0|0.3,0.5,0|-0.3,1,0|0,1.5,0 r=0.08",
+                    0.0,
+                ),
+                (
+                    "Bezier surface",
+                    "bezier size=2,2 bulge=0.6",
+                    0.0,
+                ),
+                (
+                    "Extruded star",
+                    "extrude star points=0,1|0.23,0.31|0.95,0.31|0.36,-0.12|0.59,-0.81|0,-0.38|-0.59,-0.81|-0.36,-0.12|-0.95,0.31|-0.23,0.31 h=0.25",
+                    0.2,
+                ),
+                (
+                    "Blob (sculpt)",
+                    "blob shapes=sphere:0,0,0:0.5|sphere:0.4,0.3,0:0.3 smooth=0.25",
+                    0.5,
+                ),
+            ] {
+                if ui.button(label).clicked() {
+                    self.add(statement, height);
+                    ui.close();
                 }
             }
         });
-    }
-
-    fn inspector(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Inspector");
-        let Some(id) = self.editor.selected else {
-            ui.label("Select an object in the scene.");
-            return;
-        };
-        let world = self.editor.app.world_mut();
-        let scene = world
-            .get_scene_mut(self.editor.scene)
-            .expect("editor scene exists");
-        let Some(placement) = scene.placement_mut(id) else {
-            self.editor.selected = None;
-            ui.label("The selected placement no longer exists.");
-            return;
-        };
-        ui.label(format!("Placement {}", id.get()));
-        ui.separator();
-        let transform = placement.transform_mut();
-        ui.label("Position");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut transform.position.x)
-                    .speed(0.05)
-                    .prefix("X "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut transform.position.y)
-                    .speed(0.05)
-                    .prefix("Y "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut transform.position.z)
-                    .speed(0.05)
-                    .prefix("Z "),
-            );
-        });
-        ui.label("Rotation (degrees)");
-        let mut degrees = Vector3::new(
-            transform.rotation.x.to_degrees(),
-            transform.rotation.y.to_degrees(),
-            transform.rotation.z.to_degrees(),
-        );
-        ui.horizontal(|ui| {
-            if ui
-                .add(egui::DragValue::new(&mut degrees.x).speed(0.5).prefix("X "))
-                .changed()
-            {
-                transform.rotation.x = degrees.x.to_radians();
+        ui.menu_button("Ready made", |ui| {
+            let names: Vec<String> = self
+                .editor
+                .session
+                .generators()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            for name in names {
+                if ui.button(&name).clicked() {
+                    self.add(&name, 0.0);
+                    ui.close();
+                }
             }
-            if ui
-                .add(egui::DragValue::new(&mut degrees.y).speed(0.5).prefix("Y "))
-                .changed()
-            {
-                transform.rotation.y = degrees.y.to_radians();
-            }
-            if ui
-                .add(egui::DragValue::new(&mut degrees.z).speed(0.5).prefix("Z "))
-                .changed()
-            {
-                transform.rotation.z = degrees.z.to_radians();
-            }
-        });
-        ui.label("Scale");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut transform.scale.x)
-                    .speed(0.01)
-                    .prefix("X "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut transform.scale.y)
-                    .speed(0.01)
-                    .prefix("Y "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut transform.scale.z)
-                    .speed(0.01)
-                    .prefix("Z "),
-            );
         });
         ui.separator();
-        if ui.button("Remove from scene").clicked() {
-            self.editor.remove_selected();
+        if ui.button("☀ Sun").clicked() {
+            self.add("light sun type=sun dir=-0.4,-1,-0.5", 4.0);
+            ui.close();
+        }
+        if ui.button("💡 Point light").clicked() {
+            self.add("light lamp type=point", 2.5);
+            ui.close();
+        }
+        if ui.button("🎥 Camera here").clicked() {
+            let view = self.viewport.camera.view();
+            let p = view.eye;
+            let t = view.target;
+            self.editor.run(&format!(
+                "camera cam at={},{},{} look={},{},{}",
+                p.x, p.y, p.z, t.x, t.y, t.z
+            ));
+            ui.close();
+        }
+        if ui.button("📁 Empty group").clicked() {
+            self.add("group", 0.0);
+            ui.close();
         }
     }
 
-    fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        let render_state = frame
-            .wgpu_render_state()
-            .expect("eframe must use the wgpu backend");
-        let available = ui.available_size();
-        let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
-
-        if response.dragged_by(egui::PointerButton::Secondary) {
-            const SENSITIVITY: f32 = 0.01;
-            let delta = response.drag_delta();
-            self.camera
-                .orbit(-delta.x * SENSITIVITY, delta.y * SENSITIVITY);
-        }
-        if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            self.camera.zoom((-scroll * 0.002).exp());
-        }
-
-        let pixels_per_point = ui.ctx().pixels_per_point();
-        let size = (
-            (rect.width() * pixels_per_point) as u32,
-            (rect.height() * pixels_per_point) as u32,
-        );
-        self.renderer.render(
-            &render_state.device,
-            &render_state.queue,
-            self.editor.app.world(),
-            self.editor.scene,
-            &self.camera,
-            size,
-        );
-
-        let generation = self.renderer.target_generation();
-        if self.texture_id.is_none_or(|(g, _)| g != generation) {
-            let view = self.renderer.target_view().expect("rendered above");
-            let mut renderer = render_state.renderer.write();
-            if let Some((_, old)) = self.texture_id.take() {
-                renderer.free_texture(&old);
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::MenuBar::new().ui(ui, |ui| {
+            let playing = self.editor.game.is_some();
+            ui.add_enabled_ui(!playing, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("New  (Ctrl+N)").clicked() {
+                        self.request(Action::New, &ctx);
+                        ui.close();
+                    }
+                    if ui.button("Open .ult…  (Ctrl+O)").clicked() {
+                        ui.close();
+                        self.open_dialog(true, &ctx);
+                    }
+                    if ui.button("Open folder…").clicked() {
+                        ui.close();
+                        self.open_dialog(false, &ctx);
+                    }
+                    ui.separator();
+                    if ui.button("Save  (Ctrl+S)").clicked() {
+                        ui.close();
+                        self.save();
+                    }
+                    if ui.button("Save as .ult…").clicked() {
+                        ui.close();
+                        self.save_as(true);
+                    }
+                    if ui.button("Save as folder…").clicked() {
+                        ui.close();
+                        self.save_as(false);
+                    }
+                    ui.separator();
+                    ui.menu_button("Examples", |ui| {
+                        for (name, script) in EXAMPLES {
+                            if ui.button(name).clicked() {
+                                self.request(Action::Example(script), &ctx);
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Quit").clicked() {
+                        self.request(Action::Quit, &ctx);
+                    }
+                });
+                ui.menu_button("Edit", |ui| {
+                    let undo = self.editor.session.history.undo_label().map(str::to_owned);
+                    let redo = self.editor.session.history.redo_label().map(str::to_owned);
+                    let label = |verb: &str, what: &Option<String>| {
+                        what.as_ref()
+                            .map_or_else(|| verb.to_owned(), |w| format!("{verb} {w}"))
+                    };
+                    if ui
+                        .add_enabled(undo.is_some(), egui::Button::new(label("Undo", &undo)))
+                        .clicked()
+                    {
+                        self.editor.undo();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(redo.is_some(), egui::Button::new(label("Redo", &redo)))
+                        .clicked()
+                    {
+                        self.editor.redo();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Duplicate  (Ctrl+D)").clicked() {
+                        self.editor.duplicate_selection();
+                        ui.close();
+                    }
+                    if ui.button("Group  (Ctrl+G)").clicked() {
+                        self.editor.group_selection();
+                        ui.close();
+                    }
+                    if ui.button("Delete  (Del)").clicked() {
+                        self.editor.delete_selection();
+                        ui.close();
+                    }
+                    if ui.button("Select all  (Ctrl+A)").clicked() {
+                        self.editor.selection = self.editor.scene().roots().map(|n| n.id).collect();
+                        ui.close();
+                    }
+                });
+                ui.menu_button("➕ Add", |ui| self.add_menu(ui));
+                ui.separator();
+                for (tool, label, hint) in [
+                    (Tool::Select, "Select", "Q"),
+                    (Tool::Move, "Move", "W"),
+                    (Tool::Rotate, "Rotate", "E"),
+                    (Tool::Scale, "Scale", "R"),
+                ] {
+                    ui.selectable_value(&mut self.viewport.tool, tool, label)
+                        .on_hover_text(format!("{hint} · hold Ctrl to snap"));
+                }
+                ui.separator();
+                egui::ComboBox::from_id_salt("mode")
+                    .selected_text(match self.viewport.mode {
+                        RenderMode::Shaded => "Shaded",
+                        RenderMode::Wireframe => "Wireframe",
+                        RenderMode::Normals => "Normals",
+                        RenderMode::Ids => "Object colours",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (mode, label) in [
+                            (RenderMode::Shaded, "Shaded"),
+                            (RenderMode::Wireframe, "Wireframe"),
+                            (RenderMode::Normals, "Normals"),
+                            (RenderMode::Ids, "Object colours"),
+                        ] {
+                            ui.selectable_value(&mut self.viewport.mode, mode, label);
+                        }
+                    });
+                ui.checkbox(&mut self.viewport.grid, "Grid");
+                ui.separator();
+            });
+            let button = if playing {
+                egui::Button::new(RichText::new("■ Stop").strong())
+                    .fill(Color32::from_rgb(150, 50, 50))
+            } else {
+                egui::Button::new(RichText::new("▶ Play").strong())
+                    .fill(Color32::from_rgb(40, 115, 65))
+            };
+            if ui.add(button).on_hover_text("F5").clicked() {
+                self.toggle_play();
             }
-            let id = renderer.register_native_texture(
-                &render_state.device,
-                view,
-                wgpu::FilterMode::Linear,
-            );
-            self.texture_id = Some((generation, id));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let scene = self.editor.scene();
+                ui.weak(format!("{} nodes", scene.len()));
+                if self.editor.dirty() {
+                    ui.weak("unsaved ·");
+                }
+            });
+        });
+    }
+
+    fn toggle_play(&mut self) {
+        if self.editor.game.is_some() {
+            self.editor.stop();
+        } else {
+            self.editor.play();
         }
-        if let Some((_, id)) = self.texture_id {
-            ui.painter().image(
-                id,
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let command = Modifiers::COMMAND;
+        let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let pressed = |modifiers, key| {
+            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
+        };
+        if pressed(Modifiers::NONE, Key::F5) {
+            self.toggle_play();
+        }
+        if self.editor.game.is_some() {
+            return;
+        }
+        // Shift variants first: the plain ones would also match them.
+        if pressed(shift, Key::S) {
+            self.save_as(true);
+        }
+        if pressed(command, Key::S) {
+            self.save();
+        }
+        if pressed(command, Key::O) {
+            self.open_dialog(true, ctx);
+        }
+        if pressed(command, Key::N) {
+            self.request(Action::New, ctx);
+        }
+        // Text fields have their own editing shortcuts.
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        if pressed(shift, Key::Z) || pressed(command, Key::Y) {
+            self.editor.redo();
+        }
+        if pressed(command, Key::Z) {
+            self.editor.undo();
+        }
+        if pressed(command, Key::D) {
+            self.editor.duplicate_selection();
+        }
+        if pressed(command, Key::G) {
+            self.editor.group_selection();
+        }
+        if pressed(command, Key::A) {
+            self.editor.selection = self.editor.scene().roots().map(|n| n.id).collect();
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.editor.dirty()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Action::Quit);
+        }
+        if let Some(action) = self.confirm.clone() {
+            egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
+                ui.heading("Save changes?");
+                ui.label("The project has unsaved changes.");
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        self.confirm = None;
+                        if self.save() {
+                            self.perform(action.clone(), ctx);
+                        }
+                    }
+                    if ui.button("Discard").clicked() {
+                        self.confirm = None;
+                        self.perform(action.clone(), ctx);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm = None;
+                    }
+                });
+            });
+        }
+        if !self.watch.conflict.is_empty() {
+            egui::Modal::new(egui::Id::new("conflict")).show(ctx, |ui| {
+                ui.heading("The project changed on disk");
+                ui.label("Another program edited it while you have unsaved changes.");
+                for file in self.watch.conflict.iter().take(6) {
+                    ui.monospace(file);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Load theirs (lose mine)").clicked()
+                        && let Some(path) = self.editor.path().map(Path::to_path_buf)
+                    {
+                        self.perform(Action::Open(path), ctx);
+                    }
+                    if ui.button("Keep mine (overwrite)").clicked() {
+                        let result = self.editor.save(true).map_err(|e| e.to_string());
+                        self.editor.report(result);
+                        self.remember_disk();
+                    }
+                    if ui.button("Decide later").clicked() {
+                        self.watch.conflict.clear();
+                    }
+                });
+            });
         }
     }
 }
 
 impl eframe::App for EditorApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        egui::SidePanel::left("scene_hierarchy")
-            .default_width(190.0)
+        self.bottom.poll(&mut self.editor, ctx);
+        self.watch_disk(ctx);
+        self.shortcuts(ctx);
+
+        let title = self.editor.title();
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| self.top_bar(ui));
+        egui::TopBottomPanel::bottom("bottom")
             .resizable(true)
-            .show(ctx, |ui| self.hierarchy(ui));
+            .default_height(170.0)
+            .min_height(90.0)
+            .show(ctx, |ui| self.bottom.show(ui, &mut self.editor));
+        let playing = self.editor.game.is_some();
+        egui::SidePanel::left("hierarchy")
+            .resizable(true)
+            .default_width(230.0)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!playing, |ui| {
+                    match self
+                        .hierarchy
+                        .show(ui, &mut self.editor, &mut self.viewport)
+                    {
+                        Some(Request::OpenCode(path)) => {
+                            self.bottom.open_code(&self.editor, &path);
+                        }
+                        Some(Request::NewScript) => self.bottom.new_script(&self.editor),
+                        None => {}
+                    }
+                });
+            });
         egui::SidePanel::right("inspector")
-            .default_width(260.0)
             .resizable(true)
-            .show(ctx, |ui| self.inspector(ui));
+            .default_width(270.0)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!playing, |ui| inspector::show(ui, &mut self.editor));
+            });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |ui| self.viewport(ui, frame));
+            .show(ctx, |ui| {
+                if let Some(state) = frame.wgpu_render_state() {
+                    self.viewport.show(ui, &mut self.editor, state);
+                }
+            });
+        self.dialogs(ctx);
+
+        // A finished drag or slider becomes its own undo step.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.editor.end_drag();
+        }
     }
 }
 
-/// Opens the editor window and blocks until it is closed.
-pub fn run() -> eframe::Result {
+/// Opens the editor window, optionally with a project or `.ues` script.
+pub fn run(start: Option<PathBuf>) -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default().with_title("Ultimate Engine"),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Ultimate Engine")
+            .with_inner_size([1400.0, 860.0])
+            .with_min_inner_size([800.0, 500.0]),
         ..Default::default()
     };
     eframe::run_native(
         "Ultimate Engine",
         options,
-        Box::new(|cc| Ok(Box::new(EditorApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(EditorApp::new(cc, start)?))),
     )
 }

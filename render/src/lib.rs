@@ -22,6 +22,7 @@ use wgpu::util::DeviceExt;
 use gpu::{GrowBuffer, Pipelines};
 
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
@@ -204,7 +205,10 @@ impl GpuMesh {
 struct Target {
     size: (u32, u32),
     color: wgpu::Texture,
+    /// Rendering view: the GPU encodes linear colour to sRGB.
     color_view: wgpu::TextureView,
+    /// The encoded bytes as they are, which is what UI toolkits expect.
+    display_view: wgpu::TextureView,
     multisampled: wgpu::TextureView,
     depth: wgpu::TextureView,
 }
@@ -216,6 +220,12 @@ fn texture(
     samples: u32,
     usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
+    // The colour target is stored unencoded and also viewed as sRGB.
+    let views: &[wgpu::TextureFormat] = if format == DISPLAY_FORMAT {
+        &[TARGET_FORMAT]
+    } else {
+        &[]
+    };
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -228,7 +238,7 @@ fn texture(
         dimension: wgpu::TextureDimension::D2,
         format,
         usage,
-        view_formats: &[],
+        view_formats: views,
     })
 }
 
@@ -242,10 +252,14 @@ impl Target {
         let color = texture(
             device,
             size,
-            TARGET_FORMAT,
+            DISPLAY_FORMAT,
             1,
             Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING | Usage::COPY_SRC,
         );
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(TARGET_FORMAT),
+            ..Default::default()
+        });
         let multisampled = view_of(&texture(
             device,
             size,
@@ -262,7 +276,8 @@ impl Target {
         ));
         Self {
             size,
-            color_view: view_of(&color),
+            color_view,
+            display_view: view_of(&color),
             color,
             multisampled,
             depth,
@@ -316,11 +331,21 @@ fn helper_lines(out: &mut Vec<OverlayVertex>, kind: &NodeKind, matrix: Mat4) {
         NodeKind::Light(light) => {
             let color = [1.0, 0.75, 0.1, 1.0];
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-                let d = axis * 0.2;
+                let d = axis * 0.25;
                 line(out, p(-d.x, -d.y, -d.z), p(d.x, d.y, d.z), color);
             }
+            for i in 0..16 {
+                let [a, b] = [i, i + 1].map(|k| {
+                    let t = k as f32 / 16.0 * std::f32::consts::TAU;
+                    p(t.cos() * 0.18, 0.0, t.sin() * 0.18)
+                });
+                line(out, a, b, color);
+            }
+            // An arrow shows where the sun shines.
             if light.kind == LightKind::Sun {
-                line(out, p(0.0, 0.0, 0.0), p(0.0, -1.0, 0.0), color);
+                line(out, p(0.0, 0.0, 0.0), p(0.0, -1.2, 0.0), color);
+                line(out, p(0.0, -1.2, 0.0), p(0.15, -0.95, 0.0), color);
+                line(out, p(0.0, -1.2, 0.0), p(-0.15, -0.95, 0.0), color);
             }
         }
         NodeKind::Camera(_) => {
@@ -605,9 +630,9 @@ impl Renderer {
         }
     }
 
-    /// The most recent frame.
+    /// The most recent frame as gamma encoded 8 bit colour, ready to present.
     pub fn target_view(&self) -> Option<&wgpu::TextureView> {
-        self.target.as_ref().map(|t| &t.color_view)
+        self.target.as_ref().map(|t| &t.display_view)
     }
 
     pub fn target_texture(&self) -> Option<&wgpu::Texture> {

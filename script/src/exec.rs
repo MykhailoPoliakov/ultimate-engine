@@ -782,11 +782,11 @@ impl Session {
             return Ok(Some(existing.id));
         }
         if surface.overrides() {
-            let hex = to_hex(wanted.color).replace('#', "c");
-            let stem = if base.name == "default" {
+            let hex = to_hex(wanted.color).replace('#', "color_");
+            let stem = if base.name == "default" || base.name.starts_with("color_") {
                 hex
             } else {
-                format!("{}_{hex}", base.name.split("_c").next().unwrap_or("mat"))
+                format!("{}_{}", base.name, &hex["color_".len()..])
             };
             wanted.name = std::iter::once(stem.clone())
                 .chain((2..).map(|i| format!("{stem}_{i}")))

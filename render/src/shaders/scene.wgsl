@@ -177,7 +177,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Sky lit ambient with a cheap reflection for metals.
     let ambient = g.sky_horizon.w;
     let up = n.y * 0.5 + 0.5;
-    let sky_light = mix(g.sky_horizon.rgb * 0.5, g.sky_top.rgb + g.sky_horizon.rgb, up) * ambient;
+    // A neutral fill keeps shadowed sides readable under dark skies.
+    let sky_light = (mix(g.sky_horizon.rgb * 0.5, g.sky_top.rgb + g.sky_horizon.rgb, up) + vec3<f32>(0.14)) * ambient;
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let reflected = reflect(-v, n);
     // Two soft studio lights keep metals readable under dull skies.
