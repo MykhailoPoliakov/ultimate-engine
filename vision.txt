@@ -459,7 +459,7 @@ The system should support lock ownership, expiration, release, and recovery afte
 
 9. Project and Filesystem Architecture
 
-A project should be a normal directory, not one monolithic file.
+A project can be a normal directory or one binary .ult file (see "Project Formats" at the end of this section). Both expose the same directory structure.
 [08/12/2026 3:04 am] Миша: The user should be able to inspect, copy, move, back up, and manage project resources.
 
 Proposed structure:
@@ -550,6 +550,34 @@ Saving should be safe:
 1. Write to a temporary file.
 2. Validate the serialized data.
 3. Atomically replace the previous file.
+
+Project Formats: Folder and Single File (.ult)
+
+The engine supports two interchangeable project formats with exactly the same contents:
+
+• Folder format — the normal directory described above. Best for version control (git), external tools and code editors.
+• Binary format — one file, for example MyProject.ult, like a .blend file. Best for sharing, moving and backing up a project.
+
+A .ult file is not an opaque blob. Inside it is the same virtual directory tree (project.engine, Scenes/, Assets/, Source/ and everything else), so it can be browsed and edited like a folder with the ult tool:
+
+ult cd MyProject.ult        opens a shell inside the project (ls, cd, cat, tree, cp, mv, rm, ...)
+
+ult ls MyProject.ult Scenes
+
+ult cat MyProject.ult Scenes/main.scene
+
+ult unpack MyProject.ult MyProject/       binary → folder
+
+ult pack MyProject/ MyProject.ult         folder → binary
+
+Requirements:
+
+• A project contains everything it needs: scenes, objects, materials, code (Source/) and any other files.
+• Converting between the formats is lossless in both directions.
+• Every operation the engine supports works on both formats. The editor, runtime, CLI and AI tools do not care which one is used.
+• Files the engine does not understand are preserved, never dropped.
+• Edits made through the tool are validated, so a project cannot be left in a state that fails to load.
+• The binary format is versioned, checksummed and written atomically.
 
 ⸻
 
