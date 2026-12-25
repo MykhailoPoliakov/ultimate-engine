@@ -21,21 +21,126 @@ fast 3d models generation
 - can be used as game engine and as blender
 - also like a neovim as code editor, this as engine
 
+## Quick start
+
+```sh
+cargo run -p ultimate-engine-pc-ui                        # the editor
+cargo run -p ultimate-engine-pc-ui -- examples/platformer.ues
+cargo install --path cli                                  # installs the `ult` tool
+ult new game.ult
+ult run game.ult examples/platformer.ues
+ult play game.ult                                         # WASD / arrows, space, R restarts
+ult render game.ult -o shot.png
+```
+
+Rust 1.92 or newer and a GPU with Vulkan, DirectX 12 or Metal are required.
+The first build also compiles Lua from source, which needs a C compiler
+(on Windows the Visual Studio build tools).
+
+## The editor
+
+- **Viewport:** left click selects (click again to reach a part), right drag
+  orbits, middle drag pans, wheel zooms, `F` focuses, `1` `3` `7` look from the
+  front, side and top.
+- **Tools:** `Q` select, `W` move, `E` rotate, `R` scale. Hold `Ctrl` to snap.
+- **Edit:** `Ctrl+Z` / `Ctrl+Y`, `Ctrl+D` duplicate, `Ctrl+G` group, `Del`.
+  Everything, including AI changes, is undoable.
+- **Panels:** scene hierarchy (drag to reparent) with shared objects, materials
+  and code; inspector with shape parameters, modifiers, materials, physics and
+  behaviors; bottom panel with a command console, AI, code editor and help.
+- **Add menu:** primitives, curves, sculpt blobs, lights, cameras and ready made
+  models (table, chair, house, tree, car, ...).
+- **Play (`F5`):** runs the scene as a game on a copy; `Esc` stops.
+
+## Modelling
+
+Shapes keep their parameters and are tessellated on demand (more detail up
+close): box (with bevel), sphere, cylinder/cone, capsule, torus, plane, wedge,
+lathe, extrude, tube, Bezier surface and SDF blobs that merge and carve. A
+non-destructive modifier stack adds Catmull-Clark subdivision, mirror, array,
+twist, taper, noise, inset and extrude.
+
+## Games
+
+Meshes are solid by default. Behaviors make a game without code: `player`,
+`collect`, `hazard`, `goal`, `move`, `spin`, `patrol`, `chase`, `follow`,
+`lookat`, plus sandboxed Lua scripts. Physics is Rapier.
+
+```sh
+ult sim game.ult 2:right 0.5:right+jump 1          # playtest without a window
+ultimate-engine-player game.ult                    # the player to ship a game with (cargo install --path player)
+```
+
+## The scene language
+
+One line per object. It is what the console, `ult` and AI agents all use; run
+`help` for the reference and `defs` for generators.
+
+```text
+room r w=7 d=6 floor=darkwood
+table dining w=2.4 d=1.1
+for i 3
+  chair a_$i at={-0.75+i*0.75},0,-0.8
+end
+lamp l at=-2.9,0,-2.3
+ls
+```
+
+Scripts are atomic and one undo step. `export` turns any scene back into script.
+
+## AI
+
+- **MCP server:** `ult mcp game.ult` gives any MCP client four small tools
+  (`run`, `view`, `open`, `save`). Changes are saved as they happen, and an open
+  editor reloads them live. Example VS Code `.vscode/mcp.json`:
+
+  ```json
+  { "servers": { "ultimate-engine": { "type": "stdio", "command": "ult", "args": ["mcp", "game.ult"] } } }
+  ```
+
+- **Built in assistant:** set `UE_AI_BASE_URL` (any OpenAI compatible server,
+  such as Ollama at `http://localhost:11434/v1`), `UE_AI_MODEL` and, if needed,
+  `UE_AI_API_KEY`; then use the editor's AI tab or `ult ask game.ult "add a
+  reading corner"`. Nothing is sent anywhere unless these are set. Without an
+  API, "Copy for any chat AI" and pasting the reply works too.
+
+It is built to spend few tokens: a 247 node village is about 4,400 tokens as
+script and 33,000 as raw project files, generators create whole models in one
+line, and queries (`summary`, `find`, `info`, `collisions`) return only what is
+asked.
+
+## Projects
+
+A project is a folder or a single `.ult` file with the same contents:
+`project.engine`, `Scenes/`, `Assets/Models/`, `Assets/Materials/`, `Source/`
+(Lua and `.ues` code) and anything else you add.
+
+```sh
+ult cd game.ult                      # a shell inside the file: ls, cat, cp, mv, rm, edit, ...
+ult ls game.ult Scenes
+ult unpack game.ult game/            # to a folder, e.g. for git
+ult pack game/ game.ult
+```
+
+In the `ult` shell a `.scene` file opens like a directory whose entries are the
+scene's objects. Changes that would stop the project from loading are refused.
+
 ## Workspace
 
-- `engine-core` is a library with the engine's foundational API and types.
-- `render` is a library that reads the current `World3` from core and draws it into an offscreen texture.
-- `pc-ui` is the desktop editor executable (egui): it owns the app, runs the renderer, and shows its output in a viewport window. More windows will be added here later.
+| Crate | Folder | Contents |
+| --- | --- | --- |
+| `ultimate-engine-core` | `engine-core` | math, geometry, scene graph, commands and undo, project formats, queries |
+| `ultimate-engine-render` | `render` | wgpu renderer (PBR, shadows, sky, grid), headless capture |
+| `ultimate-engine-runtime` | `runtime` | physics, behaviors, Lua, playtesting |
+| `ultimate-engine-script` | `script` | the scene language and generators |
+| `ultimate-engine-ai` | `ai-api` | MCP server, assistant, LLM provider, previews (optional layer) |
+| `ultimate-engine-player` | `player` | standalone game player |
+| `ultimate-engine-cli` | `cli` | the `ult` tool |
+| `ultimate-engine-pc-ui` | `pc-ui` | desktop editor |
 
-Run the workspace tests with `cargo test --workspace`, or start the editor with
-`cargo run -p ultimate-engine-pc-ui`. Drag with the right mouse button in the
-viewport to orbit and scroll to zoom.
+A `World` is the whole project: shared geometry assets, materials, code and many
+scenes. A scene places assets in a node hierarchy; the same asset can be placed
+many times. All editing goes through undoable, serialisable commands.
 
-The scene panel adds and selects cube placements. The inspector edits the
-selected placement's position, rotation (degrees), and scale, or removes it
-from the scene. Changes are currently in memory only and are lost on exit.
-
-The core's `World3` is the whole project. It holds many objects (each with a `Mesh3`)
-and many scenes; a scene only stores placements, i.e. which object sits where
-(`Transform3`) in that scene. The same object can be placed many times and in many
-scenes. Renderer and UI live in their respective crates.
+Run the tests with `cargo test --workspace`. The roadmap and design notes are
+in [ai/](ai/); the long term vision is in [vision.txt](vision.txt).

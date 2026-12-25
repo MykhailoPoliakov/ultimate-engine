@@ -1,4 +1,31 @@
-2026-12-25 - Basic editor foundation
+2026-12-25 - From prototype to engine (version 0.2)
+
+- Rewrote core: parametric geometry and modifiers, node hierarchy, shared
+  assets and materials, project code files, commands with undo/redo, spatial
+  queries.
+- Project formats: folder and single file .ult (added to vision.txt), with
+  external-change protection.
+- Renderer: PBR, sun shadows, point lights, sky, grid, level of detail,
+  wireframe/normals/object-colour modes, headless PNG capture.
+- Runtime: Rapier physics, gameplay behaviors, sandboxed Lua, playtesting.
+- Scene language with generators, queries, export and built in help.
+- AI: MCP server (run, view, open, save), provider-neutral assistant.
+- Tools: `ult` (shell inside projects, scripts, render, sim, play, ask, mcp),
+  standalone player.
+- Editor: hierarchy, inspector, gizmos, console, AI panel, code editor, play
+  mode, examples, live reload of outside changes.
+- Examples in examples/; documentation in README.md and ai/.
+
+Verification: cargo test --workspace and clippy --all-targets pass; examples
+rendered headless and inspected; editor selection, inspector and move gizmo
+checked in the running window; `ult` commands and an MCP session run end to
+end. Not verified: the assistant against a real model, and interactive play in
+a window.
+
+----
+
+2026-12-25 - Basic editor foundation (superseded by the entry above)
+
 
 - Added scene hierarchy and inspector panels beside the GPU viewport.
 - Added and selected cube placements using the existing shared world mesh.
