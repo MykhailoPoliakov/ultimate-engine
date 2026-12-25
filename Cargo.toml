@@ -1,6 +1,6 @@
 [workspace]
-members = ["engine-core"]
-default-members = ["engine-core"]
+members = ["engine-core", "render"]
+default-members = ["render"]
 resolver = "3"
 
 [workspace.package]
