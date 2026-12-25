@@ -10,9 +10,10 @@
 - "Save as" keeps extra project files and will not overwrite another project.
 - Tests run every bundled example; new examples/animation.ues.
 
-Editor checked in the running window: example, timeline lanes, playback,
-scrubbing by clicking a lane, adding a key. Not checked by hand: dragging the
-gizmo to auto-key (covered by a unit test).
+Editor checked in the running window: examples, timeline lanes, playback,
+scrubbing by clicking a lane, adding a key, play mode and Stop. Not checked by
+hand: dragging the gizmo to auto-key (covered by a unit test) and steering the
+player with the keyboard (covered by tests and `ult sim`).
 
 ----
 
