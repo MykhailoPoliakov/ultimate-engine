@@ -18,6 +18,7 @@ pub mod mesh_cache;
 pub mod project;
 pub mod query;
 pub mod scene;
+pub mod storage;
 pub mod world;
 
 pub use command::{Command, EditError, History};
@@ -30,6 +31,7 @@ pub use project::{Project, ProjectError};
 pub use scene::{
     Behavior, Body, BodyKind, Camera, Environment, Light, LightKind, Node, NodeKind, Scene,
 };
+pub use storage::{Files, Format};
 pub use world::{Asset, World};
 
 pub use glam;

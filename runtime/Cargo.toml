@@ -1,0 +1,14 @@
+[package]
+name = "ultimate-engine-runtime"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["lua"]
+lua = ["dep:mlua"]
+
+[dependencies]
+glam.workspace = true
+mlua = { workspace = true, optional = true }
+rapier3d.workspace = true
+ultimate-engine-core.workspace = true

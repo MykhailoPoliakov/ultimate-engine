@@ -1,0 +1,12 @@
+[package]
+name = "ultimate-engine-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ult"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+ultimate-engine-core.workspace = true

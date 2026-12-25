@@ -85,6 +85,8 @@ pub struct World {
     pub(crate) assets: IndexMap<AssetId, Asset>,
     pub(crate) materials: IndexMap<MaterialId, Material>,
     pub(crate) scenes: IndexMap<SceneId, Scene>,
+    /// Code that belongs to the project, keyed by path below `Source/`.
+    pub(crate) sources: IndexMap<String, String>,
 }
 
 impl World {
@@ -96,6 +98,7 @@ impl World {
             assets: IndexMap::new(),
             materials: IndexMap::new(),
             scenes: IndexMap::new(),
+            sources: IndexMap::new(),
         }
     }
 
@@ -161,6 +164,15 @@ impl World {
 
     pub fn scene_named(&self, name: &str) -> Option<&Scene> {
         self.scenes.values().find(|s| s.name == name)
+    }
+
+    /// A code file such as `Source/Scripts/enemy.lua`.
+    pub fn source(&self, path: &str) -> Option<&str> {
+        self.sources.get(path).map(String::as_str)
+    }
+
+    pub fn sources(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.sources.iter().map(|(p, t)| (p.as_str(), t.as_str()))
     }
 
     /// How many nodes across all scenes use an asset.

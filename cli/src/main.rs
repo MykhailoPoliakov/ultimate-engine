@@ -1,0 +1,96 @@
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use ultimate_engine_cli::shell::{self, Shell};
+
+const USAGE: &str = "\
+ult <command> ...
+
+  new <project>                 create a project (name it *.ult for one file)
+  cd <project>                  open a shell inside it (also: ult <project>)
+  <cmd> <project> [args]        run one shell command, e.g. ult ls game.ult Scenes
+  pack <folder> [file.ult]      folder -> single file
+  unpack <file.ult> [folder]    single file -> folder
+  help";
+
+fn repl(path: &Path) -> Result<(), String> {
+    let mut shell = Shell::open(path)?;
+    let input = std::io::stdin();
+    let interactive = input.is_terminal();
+    if interactive {
+        println!("inside {} - type help, or exit", path.display());
+    }
+    loop {
+        if interactive {
+            print!("{}", shell.prompt());
+            std::io::stdout().flush().map_err(|e| e.to_string())?;
+        }
+        let mut line = String::new();
+        if input
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            return Ok(());
+        }
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if matches!(line, "exit" | "quit") {
+            return Ok(());
+        }
+        match shell.run(line) {
+            Ok(out) if out.is_empty() => {}
+            Ok(out) => println!("{out}"),
+            Err(error) => println!("error: {error}"),
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let Some((command, rest)) = args.split_first() else {
+        println!("{USAGE}");
+        return Ok(());
+    };
+    let force = rest.iter().any(|a| a == "-f");
+    let paths: Vec<&String> = rest.iter().filter(|a| *a != "-f").collect();
+    let path = |i: usize| {
+        paths
+            .get(i)
+            .map(|p| PathBuf::from(p.as_str()))
+            .ok_or_else(|| format!("{command}: missing path\n{USAGE}"))
+    };
+    match command.as_str() {
+        "help" | "-h" | "--help" => println!("{USAGE}\n\nshell commands:\n{}", shell::HELP),
+        "new" => println!("{}", ultimate_engine_cli::new_project(&path(0)?)?),
+        "cd" | "shell" => repl(&path(0)?)?,
+        "pack" | "unpack" => println!(
+            "{}",
+            ultimate_engine_cli::convert(&path(0)?, path(1).ok(), force)?
+        ),
+        _ if Path::new(command).exists() => repl(Path::new(command))?,
+        _ => {
+            let (project, rest) = rest
+                .split_first()
+                .ok_or_else(|| format!("unknown command '{command}'\n{USAGE}"))?;
+            let mut words = vec![command.clone()];
+            words.extend_from_slice(rest);
+            let out = Shell::open(project)?.execute(&words)?;
+            if !out.is_empty() {
+                println!("{out}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

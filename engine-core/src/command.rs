@@ -46,6 +46,14 @@ pub enum Command {
     SetDefaultScene {
         id: Option<SceneId>,
     },
+    /// Creates or replaces a code file below `Source/`.
+    PutSource {
+        path: String,
+        text: String,
+    },
+    RemoveSource {
+        path: String,
+    },
     /// Inserts or replaces a node.
     PutNode {
         scene: SceneId,
@@ -97,6 +105,13 @@ impl std::error::Error for EditError {}
 fn check_node(world: &World, scene: &Scene, node: &Node) -> Result<(), EditError> {
     if node.name.trim().is_empty() {
         return Err(EditError::Invalid("nodes need a name".into()));
+    }
+    // Names double as path segments in the `ult` shell.
+    if node.name.contains(['/', '\\', '#']) {
+        return Err(EditError::Invalid(format!(
+            "node name '{}' cannot contain '/', '\\' or '#'",
+            node.name
+        )));
     }
     if !node.transform.is_finite() {
         return Err(EditError::Invalid(format!(
@@ -227,6 +242,25 @@ impl World {
                 Command::SetDefaultScene {
                     id: std::mem::replace(&mut self.default_scene, id),
                 }
+            }
+            Command::PutSource { path, text } => {
+                crate::storage::check_path(&path).map_err(|e| EditError::Invalid(e.to_string()))?;
+                if !path.starts_with("Source/") || path.ends_with('/') {
+                    return Err(EditError::Invalid(format!(
+                        "code files live below Source/, not '{path}'"
+                    )));
+                }
+                match self.sources.insert(path.clone(), text) {
+                    Some(old) => Command::PutSource { path, text: old },
+                    None => Command::RemoveSource { path },
+                }
+            }
+            Command::RemoveSource { path } => {
+                let text = self
+                    .sources
+                    .shift_remove(&path)
+                    .ok_or_else(|| EditError::Invalid(format!("no code file '{path}'")))?;
+                Command::PutSource { path, text }
             }
             Command::PutNode { scene, node } => {
                 let target = self.scenes.get(&scene).ok_or(EditError::UnknownScene)?;
