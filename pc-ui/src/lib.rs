@@ -422,6 +422,29 @@ impl EditorApp {
                         self.save_as(false);
                     }
                     ui.separator();
+                    if ui.button("Import model (.glb, .obj)…").clicked() {
+                        ui.close();
+                        let file = rfd::FileDialog::new()
+                            .add_filter("3D models", &["glb", "obj"])
+                            .pick_file();
+                        if let Some(file) = file {
+                            let result = self.editor.import_model(&file);
+                            self.editor.report(result);
+                        }
+                    }
+                    if ui.button("Export scene (.glb, .obj)…").clicked() {
+                        ui.close();
+                        let file = rfd::FileDialog::new()
+                            .set_file_name(format!("{}.glb", self.editor.scene().name))
+                            .add_filter("glTF binary", &["glb"])
+                            .add_filter("Wavefront OBJ", &["obj"])
+                            .save_file();
+                        if let Some(file) = file {
+                            let result = self.editor.export_model(&file);
+                            self.editor.report(result);
+                        }
+                    }
+                    ui.separator();
                     ui.menu_button("Examples", |ui| {
                         for (name, script) in EXAMPLES {
                             if ui.button(name).clicked() {

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use glam::{Mat4, Vec3};
+use ultimate_engine_core::interchange::{self, ModelFormat};
 use ultimate_engine_core::project::ProjectError;
 use ultimate_engine_core::query::{node_bounds, raycast};
 use ultimate_engine_core::{
@@ -632,6 +633,27 @@ impl Editor {
         if self.report(result).is_some() {
             self.selection = vec![id];
         }
+    }
+
+    /// Adds a `.glb` or `.obj` model as a new group.
+    pub fn import_model(&mut self, path: &Path) -> Result<(), String> {
+        let format = ModelFormat::of(path).ok_or("import reads .glb or .obj")?;
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("model");
+        let (command, root) =
+            interchange::import(self.world(), self.scene_id(), name, format, &bytes)?;
+        self.apply("import", command)?;
+        self.selection = vec![root];
+        self.info(format!("imported {}", path.display()));
+        Ok(())
+    }
+
+    pub fn export_model(&mut self, path: &Path) -> Result<(), String> {
+        let format = ModelFormat::of(path).ok_or("export writes .glb or .obj")?;
+        let bytes = interchange::export(self.world(), self.scene(), format)?;
+        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.info(format!("exported {}", path.display()));
+        Ok(())
     }
 
     // ---- playing -------------------------------------------------------------

@@ -12,6 +12,7 @@
 pub mod command;
 pub mod geometry;
 pub mod id;
+pub mod interchange;
 pub mod material;
 pub mod math;
 pub mod mesh_cache;

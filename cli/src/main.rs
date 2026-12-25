@@ -19,6 +19,8 @@ ult <command> ...
   render <project> [-o x.png] [--from iso] [--mode ids] [--size 960]
   sim <project> [plan]          play headless, e.g. ult sim g.ult 2:right
   play <project>                play in a window
+  export <project> <out.glb|obj> for Blender, Unreal and others
+  import <project> <model.glb|obj>
   ask <project> <request>       let an AI model build it (see UE_AI_* variables)
   mcp [project]                 serve AI agents over the Model Context Protocol
   help";

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use ultimate_engine_ai::mcp::Server;
 use ultimate_engine_ai::{OpenAiCompatible, Preview, Shot, ask};
 use ultimate_engine_core::Project;
+use ultimate_engine_core::interchange::{self, ModelFormat};
 use ultimate_engine_render::RenderMode;
 use ultimate_engine_script::Session;
 
@@ -112,7 +113,9 @@ pub fn statement(words: &[String]) -> String {
 
 /// Returns `None` when `command` is not an engine command.
 pub fn command(command: &str, args: &[String]) -> Option<Result<String, String>> {
-    let known = ["run", "do", "sim", "render", "play", "ask", "mcp"];
+    let known = [
+        "run", "do", "sim", "render", "play", "ask", "mcp", "export", "import",
+    ];
     known.contains(&command).then(|| execute(command, args))
 }
 
@@ -171,6 +174,38 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
             let out = options.get("out").unwrap_or("render.png");
             std::fs::write(out, image.png()?).map_err(|e| format!("{out}: {e}"))?;
             Ok(format!("wrote {out}\n{legend}").trim_end().to_owned())
+        }
+        "export" => {
+            options.check(&["scene"])?;
+            let opened = open(word(0, "project")?, scene)?;
+            let out = Path::new(word(1, "output file (.glb or .obj)")?);
+            let format = ModelFormat::of(out).ok_or("export writes .glb or .obj")?;
+            let session = &opened.session;
+            let bytes = interchange::export(&session.world, session.current_scene(), format)?;
+            std::fs::write(out, bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+            Ok(format!("wrote {}", out.display()))
+        }
+        "import" => {
+            options.check(&["scene"])?;
+            let mut opened = open(word(0, "project")?, scene)?;
+            let file = Path::new(word(1, "model file (.glb or .obj)")?);
+            let format = ModelFormat::of(file).ok_or("import reads .glb or .obj")?;
+            let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let name = file.file_stem().and_then(|n| n.to_str()).unwrap_or("model");
+            let session = &mut opened.session;
+            let (import, root) =
+                interchange::import(&session.world, session.scene, name, format, &bytes)?;
+            session
+                .history
+                .execute(&mut session.world, "import", import)
+                .map_err(|e| e.to_string())?;
+            let parts = session.current_scene().subtree(root).len() - 1;
+            let name = session
+                .current_scene()
+                .get(root)
+                .map_or_else(String::new, |n| n.name.clone());
+            opened.save_if_changed()?;
+            Ok(format!("imported {name} ({parts} nodes)"))
         }
         "play" => {
             options.check(&["scene"])?;
