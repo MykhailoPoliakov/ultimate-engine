@@ -1,3 +1,21 @@
+2026-12-25 - Interchange and animation
+
+- glTF 2.0 (.glb) and OBJ import/export: `ult import`, `ult export`, File menu.
+  Animations are exported sampled at 30 fps; checked with the Khronos glTF
+  validator (0 errors, 0 warnings).
+- Keyframe animation (`Behavior::Animate`, core `animation` module), `key`
+  statement, runtime playback, Timeline tab with scrubbing and auto-key.
+- Previews at any moment: `ult render --time`, the MCP `view` tool `time`.
+- `for` also walks lists: `for side -1,1`, `for c red,blue`.
+- "Save as" keeps extra project files and will not overwrite another project.
+- Tests run every bundled example; new examples/animation.ues.
+
+Editor checked in the running window: example, timeline lanes, playback,
+scrubbing by clicking a lane, adding a key. Not checked by hand: dragging the
+gizmo to auto-key (covered by a unit test).
+
+----
+
 2026-12-25 - From prototype to engine (version 0.2)
 
 - Rewrote core: parametric geometry and modifiers, node hierarchy, shared

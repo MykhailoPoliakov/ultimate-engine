@@ -10,30 +10,32 @@ STATUS BY VISION PHASE (2026-12-25)
                   project and scene management, undo/redo.
 3 Geometry/assets done: parametric shapes, curves, blobs, modifiers, shared
                   assets with UUIDs, procedural generators, basic PBR
-                  materials. Missing: import (glTF/OBJ), textures, UVs.
+                  materials, glTF/OBJ import and export. Missing: textures,
+                  UVs, polygon edit mode.
 4 Runtime         done: physics (Rapier), behaviors, input, Lua, player.
                   Missing: audio, packaging command, networking.
+5 Animation       started: keyframes on node transforms, timeline with
+                  auto-key, `key` statement, glTF export. Missing: skeletons,
+                  skinning, curve editor, animation import.
 8 AI              first version done: scene language, queries, previews,
                   MCP server, provider-neutral assistant, headless playtest.
                   Missing: image-to-3D, specialised 3D model providers,
                   permission levels.
-Other phases      not started: animation and rigging (5), backend and
-                  collaboration (6), render farm (7), mobile, path tracing and
-                  relativistic rendering (9).
+Other phases      not started: backend and collaboration (6), render farm (7),
+                  mobile, path tracing and relativistic rendering (9).
 
 NEXT GOALS, in order
-1. glTF import and export (opens the ecosystem, lets AI mesh generators in).
-2. Image textures and simple UV unwrapping; texture paths in materials.
-3. Keyframe animation: tracks on node transforms, a timeline panel and an
-   `animate` statement in the scene language.
-4. Polygon edit mode (select vertices/edges/faces, extrude, bevel, loop cut).
-5. Audio and sound behaviors; `ult build` to package a game.
-6. Backend: a server that accepts the same serialisable Commands over
+1. Image textures and simple UV unwrapping; texture paths in materials.
+2. Polygon edit mode (select vertices/edges/faces, extrude, bevel, loop cut).
+3. Audio and sound behaviors; `ult build` to package a game.
+4. Skeletons and skinning; glTF animation import; a curve editor.
+5. Backend: a server that accepts the same serialisable Commands over
    WebSocket, with object locks. Commands and UUIDs were designed for this.
-7. Frustum culling and render statistics once scenes get large.
+6. Frustum culling and render statistics once scenes get large.
 
 KNOWN LIMITS
-- Physics colliders for concave moving bodies are convex hulls.
+- Physics colliders for concave moving bodies are convex hulls, and scale
+  animation does not resize colliders.
 - `collisions` compares convex shapes, after a bounding box pass.
 - Only one sun casts shadows; up to 16 point lights.
 - Folder projects with large Source/ or asset trees are re-read on save.

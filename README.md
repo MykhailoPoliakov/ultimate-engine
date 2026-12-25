@@ -30,7 +30,9 @@ cargo install --path cli                                  # installs the `ult` t
 ult new game.ult
 ult run game.ult examples/platformer.ues
 ult play game.ult                                         # WASD / arrows, space, R restarts
-ult render game.ult -o shot.png
+ult render game.ult -o shot.png                           # add --time 1.5 for an animation frame
+ult export game.ult game.glb                              # for Blender, Unreal, the web
+ult import game.ult chair.glb                             # .glb or .obj
 ```
 
 Rust 1.92 or newer and a GPU with Vulkan, DirectX 12 or Metal are required.
@@ -47,10 +49,30 @@ The first build also compiles Lua from source, which needs a C compiler
   Everything, including AI changes, is undoable.
 - **Panels:** scene hierarchy (drag to reparent) with shared objects, materials
   and code; inspector with shape parameters, modifiers, materials, physics and
-  behaviors; bottom panel with a command console, AI, code editor and help.
+  behaviors; bottom panel with a command console, timeline, AI, code editor and
+  help.
 - **Add menu:** primitives, curves, sculpt blobs, lights, cameras and ready made
   models (table, chair, house, tree, car, ...).
+- **Files:** `File > Import model` and `Export scene` for glTF and OBJ;
+  `File > Examples` opens ready scenes.
 - **Play (`F5`):** runs the scene as a game on a copy; `Esc` stops.
+
+## Animation
+
+Open the Timeline tab, select an object and press `⏺ Add key` (or `K` over the
+viewport). Scrub to another time, add a key or just move the object: while the
+timeline is open, moving an animated object keys it. `▶` previews; previewing
+never changes the project. Each clip loops, plays once or ping-pongs, with
+eased or linear timing.
+
+The same in the scene language:
+
+```text
+key hinge 0 rot=0
+key hinge 1.5 rot=-105 pingpong
+```
+
+Animations play in games and export to glTF.
 
 ## Modelling
 
@@ -108,6 +130,15 @@ It is built to spend few tokens: a 247 node village is about 4,400 tokens as
 script and 33,000 as raw project files, generators create whole models in one
 line, and queries (`summary`, `find`, `info`, `collisions`) return only what is
 asked.
+
+## Exchange with other tools
+
+- **glTF (`.glb`)** export keeps the node tree, shared meshes, PBR materials,
+  cameras, lights and animations (sampled at 30 fps). Import brings in meshes,
+  materials, cameras and lights as an ordinary group.
+- **OBJ** carries geometry only.
+
+Textures, skinning and glTF animation import are not supported yet.
 
 ## Projects
 

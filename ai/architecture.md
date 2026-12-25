@@ -46,6 +46,10 @@ schema cost low; `help` loads the reference only when needed.
 are editable in the inspector. Lua (sandboxed, with time and memory limits)
 covers the rest. Visual scripting can generate the same data later.
 
+**Animation is a behavior.** Keys live on the node with per-channel values;
+core samples them, so the runtime, editor scrubbing, previews and glTF export
+agree. The editor shows a posed copy of the scene and never writes it back.
+
 **Runtime works on a copy.** Play mode and `sim` clone the world, so playing
 never changes the project.
 

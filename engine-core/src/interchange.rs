@@ -1,12 +1,14 @@
 //! Exchange with other tools: binary glTF 2.0 (`.glb`) and Wavefront OBJ.
-//! Exports keep the node tree, shared meshes, materials, cameras and lights;
-//! imports become ordinary mesh assets added in one undoable command.
+//! glTF exports keep the node tree, shared meshes, materials, cameras, lights
+//! and keyframe animations; imports become ordinary mesh assets added in one
+//! undoable command.
 
 use std::collections::HashMap;
 
 use glam::{Mat4, Quat, Vec3};
 use serde_json::{Value, json};
 
+use crate::animation::{self, Keyframe, Playback};
 use crate::command::Command;
 use crate::geometry::{Geometry, PolyMesh, Quality};
 use crate::id::{NodeId, SceneId};
@@ -16,6 +18,8 @@ use crate::scene::{Camera, Light, LightKind, Node, NodeKind, Scene};
 use crate::world::{Asset, World};
 
 const MAX_IMPORT_NODES: usize = 10_000;
+/// Animation samples per second in exported files.
+const SAMPLE_RATE: f32 = 30.0;
 
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
@@ -179,16 +183,20 @@ struct Buffer {
 }
 
 impl Buffer {
-    fn push(&mut self, data: &[u8], target: u32, mut accessor: Value) -> usize {
+    /// Appends binary data; `target` is the GPU buffer kind, if any.
+    fn push(&mut self, data: &[u8], target: Option<u32>, mut accessor: Value) -> usize {
         while !self.bytes.len().is_multiple_of(4) {
             self.bytes.push(0);
         }
-        self.views.push(json!({
+        let mut view = json!({
             "buffer": 0,
             "byteOffset": self.bytes.len(),
-            "byteLength": data.len(),
-            "target": target
-        }));
+            "byteLength": data.len()
+        });
+        if let Some(target) = target {
+            view["target"] = json!(target);
+        }
+        self.views.push(view);
         self.bytes.extend_from_slice(data);
         accessor["bufferView"] = json!(self.views.len() - 1);
         self.accessors.push(accessor);
@@ -203,6 +211,91 @@ fn floats(values: impl Iterator<Item = Vec3>) -> Vec<u8> {
         .collect()
 }
 
+/// Sampled channels of one animated node. Sampling keeps turns beyond 180
+/// degrees and easing, which quaternion keys alone would lose.
+fn gltf_animation(
+    buffer: &mut Buffer,
+    node: &Node,
+    index: usize,
+    correction: Quat,
+    samplers: &mut Vec<Value>,
+    channels: &mut Vec<Value>,
+) {
+    let Some(animation) = animation::of(&node.behaviors) else {
+        return;
+    };
+    let ping_pong = animation.playback == Playback::PingPong;
+    let length = animation.duration() * if ping_pong { 2.0 } else { 1.0 };
+    let steps = (length * SAMPLE_RATE).ceil().clamp(1.0, 18_000.0) as u32;
+    let mut times: Vec<f32> = (0..=steps)
+        .map(|i| length * i as f32 / steps as f32)
+        .collect();
+    for key in &animation.keys {
+        times.push(key.time);
+        if ping_pong {
+            times.push(length - key.time);
+        }
+    }
+    times.sort_by(f32::total_cmp);
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    let poses: Vec<Transform> = times
+        .iter()
+        .map(|&t| animation.sample(t, node.transform))
+        .collect();
+
+    let input = buffer.push(
+        &times
+            .iter()
+            .flat_map(|t| t.to_le_bytes())
+            .collect::<Vec<u8>>(),
+        None,
+        json!({
+            "componentType": 5126, "count": times.len(), "type": "SCALAR",
+            "min": [times[0]], "max": [times[times.len() - 1]]
+        }),
+    );
+    let mut add = |path: &str, data: Vec<u8>, kind: &str| {
+        let output = buffer.push(
+            &data,
+            None,
+            json!({ "componentType": 5126, "count": poses.len(), "type": kind }),
+        );
+        samplers.push(json!({ "input": input, "output": output }));
+        channels.push(json!({
+            "sampler": samplers.len() - 1,
+            "target": { "node": index, "path": path }
+        }));
+    };
+    let keyed =
+        |get: fn(&Keyframe) -> Option<Vec3>| animation.keys.iter().any(|k| get(k).is_some());
+    if keyed(|k| k.position) {
+        add(
+            "translation",
+            floats(poses.iter().map(|p| p.position)),
+            "VEC3",
+        );
+    }
+    if keyed(|k| k.rotation) {
+        let mut previous = Quat::IDENTITY;
+        let data = poses
+            .iter()
+            .flat_map(|p| {
+                let mut q = p.quat() * correction;
+                if q.dot(previous) < 0.0 {
+                    q = -q;
+                }
+                previous = q;
+                q.to_array()
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        add("rotation", data, "VEC4");
+    }
+    if keyed(|k| k.scale) {
+        add("scale", floats(poses.iter().map(|p| p.scale)), "VEC3");
+    }
+}
+
 /// The scene as a self contained binary glTF.
 pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
     let mut buffer = Buffer::default();
@@ -213,6 +306,8 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
     let mut cameras = Vec::new();
     let mut lights = Vec::new();
     let mut nodes = Vec::new();
+    let mut samplers = Vec::new();
+    let mut channels = Vec::new();
 
     let order: Vec<NodeId> = scene
         .roots()
@@ -226,6 +321,12 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
         let node = scene.get(id).ok_or("node vanished")?;
         let t = node.transform;
         let mut rotation = t.quat();
+        // Ours shine along -Y, glTF lights along -Z.
+        let correction = if matches!(node.kind, NodeKind::Light(_)) {
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+        } else {
+            Quat::IDENTITY
+        };
         let mut out = json!({ "name": node.name });
         match node.kind {
             NodeKind::Mesh { asset } => {
@@ -263,7 +364,7 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
                         let bounds = mesh.bounds();
                         let positions = buffer.push(
                             &floats(mesh.positions.iter().copied()),
-                            34962,
+                            Some(34962),
                             json!({
                                 "componentType": 5126, "count": mesh.positions.len(), "type": "VEC3",
                                 "min": bounds.min.to_array(), "max": bounds.max.to_array()
@@ -271,14 +372,14 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
                         );
                         let normals = buffer.push(
                             &floats(mesh.normals.iter().copied()),
-                            34962,
+                            Some(34962),
                             json!({ "componentType": 5126, "count": mesh.normals.len(), "type": "VEC3" }),
                         );
                         let indices: Vec<u8> =
                             mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
                         let indices = buffer.push(
                             &indices,
-                            34963,
+                            Some(34963),
                             json!({ "componentType": 5125, "count": mesh.indices.len(), "type": "SCALAR" }),
                         );
                         meshes.push(json!({
@@ -314,11 +415,10 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
                 }
                 lights.push(entry);
                 out["extensions"] = json!({ "KHR_lights_punctual": { "light": lights.len() - 1 } });
-                // Ours shine along -Y, glTF lights along -Z.
-                rotation *= Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
             }
             NodeKind::Empty => {}
         }
+        rotation *= correction;
         out["translation"] = json!(t.position.to_array());
         out["rotation"] = json!(rotation.to_array());
         out["scale"] = json!(t.scale.to_array());
@@ -329,6 +429,14 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
         if !children.is_empty() {
             out["children"] = json!(children);
         }
+        gltf_animation(
+            &mut buffer,
+            node,
+            nodes.len(),
+            correction,
+            &mut samplers,
+            &mut channels,
+        );
         nodes.push(out);
     }
     let roots: Vec<usize> = scene
@@ -356,6 +464,10 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
     if !lights.is_empty() {
         document["extensionsUsed"] = json!(["KHR_lights_punctual"]);
         document["extensions"] = json!({ "KHR_lights_punctual": { "lights": lights } });
+    }
+    if !channels.is_empty() {
+        document["animations"] =
+            json!([{ "name": scene.name, "samplers": samplers, "channels": channels }]);
     }
     if !buffer.bytes.is_empty() {
         while !buffer.bytes.len().is_multiple_of(4) {
@@ -878,6 +990,44 @@ mod tests {
                 .rotation
                 .abs_diff_eq(Vec3::new(30.0, 0.0, 10.0), 0.05)
         );
+    }
+
+    #[test]
+    fn glb_animations_sample_full_turns_and_ping_pong() {
+        let mut world = sample();
+        let scene = world.default_scene().unwrap();
+        let mut node = world.scene(scene).unwrap().find("c1").unwrap().clone();
+        let turn = |time, y| Keyframe {
+            time,
+            rotation: Some(Vec3::new(0.0, y, 0.0)),
+            ..Keyframe::default()
+        };
+        node.behaviors
+            .push(crate::scene::Behavior::Animate(animation::Animation {
+                keys: vec![turn(0.0, 0.0), turn(1.0, 360.0)],
+                playback: Playback::PingPong,
+                linear: true,
+            }));
+        world
+            .apply(Command::PutNode {
+                scene,
+                node: Box::new(node),
+            })
+            .unwrap();
+        let bytes = export_glb(&world, world.scene(scene).unwrap()).unwrap();
+        let (document, binary) = chunks(&bytes).unwrap();
+        let animation = &document["animations"][0];
+        assert_eq!(animation["channels"].as_array().unwrap().len(), 1);
+        let input = index(&animation["samplers"][0]["input"]).unwrap();
+        let output = index(&animation["samplers"][0]["output"]).unwrap();
+        assert_eq!(document["accessors"][input]["max"][0], 2.0);
+        let (_, quats) = elements(&document, binary, output, 4).unwrap();
+        let w = |i: usize| f32::from_le_bytes(quats[i][12..16].try_into().unwrap());
+        // Halfway through the turn the quaternion is at 180 degrees, and it
+        // never jumps between samples.
+        assert!(w(quats.len() / 4).abs() < 0.01);
+        assert!(w(quats.len() / 2) < -0.99, "a full turn flips the sign");
+        import(&world, scene, "copy", ModelFormat::Glb, &bytes).unwrap();
     }
 
     #[test]
