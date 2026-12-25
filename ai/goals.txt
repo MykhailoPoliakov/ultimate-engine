@@ -1,0 +1,13 @@
+Project direction: see ../vision.txt. Build incremental, tested slices while
+keeping core independent of the UI, renderer, backend, and AI integrations.
+
+Near-term goals:
+1. Define and implement versioned, validated project serialization and safe
+   save/load, preserving object/scene/placement references and stable IDs.
+2. Introduce a core editing command interface and undo/redo for scene changes.
+3. Add scene management, content browsing, and richer object creation.
+4. Improve viewport interaction and rendering correctness for transformed
+   meshes; add automated rendering and UI interaction tests.
+
+These are goals, not implemented features. Keep the existing desktop editor
+usable and add focused tests as each foundation is developed.

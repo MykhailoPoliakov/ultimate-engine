@@ -31,6 +31,10 @@ Run the workspace tests with `cargo test --workspace`, or start the editor with
 `cargo run -p ultimate-engine-pc-ui`. Drag with the right mouse button in the
 viewport to orbit and scroll to zoom.
 
+The scene panel adds and selects cube placements. The inspector edits the
+selected placement's position, rotation (degrees), and scale, or removes it
+from the scene. Changes are currently in memory only and are lost on exit.
+
 The core's `World3` is the whole project. It holds many objects (each with a `Mesh3`)
 and many scenes; a scene only stores placements, i.e. which object sits where
 (`Transform3`) in that scene. The same object can be placed many times and in many

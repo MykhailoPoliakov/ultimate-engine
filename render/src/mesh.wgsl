@@ -23,14 +23,25 @@ fn vs_main(in: VsIn) -> VsOut {
     let model = mat4x4<f32>(in.model_0, in.model_1, in.model_2, in.model_3);
     var out: VsOut;
     out.pos = camera.view_proj * model * vec4<f32>(in.position, 1.0);
-    out.normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
+    let a = model[0].xyz;
+    let b = model[1].xyz;
+    let c = model[2].xyz;
+    let cofactor = mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b));
+    let determinant = dot(a, cross(b, c));
+    // The cofactor matrix is inverse-transpose times the determinant.
+    let orientation = select(1.0, -1.0, determinant < 0.0);
+    out.normal = orientation * cofactor * in.normal;
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let light = normalize(vec3<f32>(0.4, 1.0, 0.6));
-    let diffuse = max(dot(normalize(in.normal), light), 0.0);
+    let normal_length = length(in.normal);
+    var diffuse = 0.0;
+    if normal_length > 0.0 {
+        diffuse = max(dot(in.normal / normal_length, light), 0.0);
+    }
     let base = vec3<f32>(0.8, 0.8, 0.85);
     return vec4<f32>(base * (0.25 + 0.75 * diffuse), 1.0);
 }

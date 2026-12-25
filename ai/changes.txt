@@ -1,0 +1,21 @@
+2026-12-25 - Basic editor foundation
+
+- Added scene hierarchy and inspector panels beside the GPU viewport.
+- Added and selected cube placements using the existing shared world mesh.
+- Added position, rotation in degrees, and scale editing for placements.
+- Added removal of a placement without deleting its shared mesh.
+- Added a focused editor-state test and documented the controls and current
+  in-memory-only behavior in README.md.
+- Corrected normal transformation for non-uniform and reflected scales, and
+  disabled back-face culling so reflected placements remain visible.
+
+Design: scene data and transforms remain in engine-core. The desktop editor
+owns selection and uses the existing renderer, which continues to read the
+current scene directly. No persistence or undo is implemented yet. Rendering
+is currently double-sided to support mirrored placements; a future renderer
+can use separate winding-aware pipelines to restore back-face culling.
+
+Verification: cargo test --workspace and clippy for the desktop UI and renderer
+passed. Clippy reports an existing Vector3::add warning in core. The editor
+was opened and the viewport and adding a placement were visually checked;
+editing values interactively could not be verified using desktop automation.
