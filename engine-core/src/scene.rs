@@ -144,9 +144,13 @@ pub enum Behavior {
     Hazard,
     /// Wins the game when touched.
     Goal,
-    /// Lua source defining `update(self, dt)`.
+    /// Lua source defining `update(self, dt)`, or `@Source/...` for a file.
     Script {
         source: String,
+    },
+    /// Turns to face the named node.
+    LookAt {
+        target: String,
     },
 }
 
@@ -167,7 +171,10 @@ impl Behavior {
                     && speed.is_finite()
             }
             Behavior::Script { source } => source.len() <= 64 * 1024,
-            Behavior::Collect { .. } | Behavior::Hazard | Behavior::Goal => true,
+            Behavior::Collect { .. }
+            | Behavior::Hazard
+            | Behavior::Goal
+            | Behavior::LookAt { .. } => true,
         };
         ok.then_some(())
             .ok_or_else(|| "invalid behavior parameters".to_owned())
@@ -185,6 +192,7 @@ impl Behavior {
             Behavior::Hazard => "hazard",
             Behavior::Goal => "goal",
             Behavior::Script { .. } => "script",
+            Behavior::LookAt { .. } => "lookat",
         }
     }
 }

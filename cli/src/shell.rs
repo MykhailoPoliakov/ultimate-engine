@@ -236,7 +236,7 @@ impl Shell {
             project::world_from_files(&new),
             project::world_from_files(old),
         ) {
-            (Err(e), Ok(_)) => return Err(format!("refused, it would break the project: {e}")),
+            (Err(e), Ok(_)) => Err(format!("refused, it would break the project: {e}")),
             _ => storage::write(&self.root, old, &new).map_err(text),
         }
     }
@@ -731,11 +731,9 @@ impl Shell {
             } else {
                 let mut commands = Vec::new();
                 let mut ids = std::collections::HashMap::new();
-                let mut next = scene.next_id().0;
-                for old in scene.subtree(id) {
+                for (old, next) in scene.subtree(id).into_iter().zip(scene.next_id().0..) {
                     let mut copy = scene.get(old).ok_or("no such node")?.clone();
                     let new_id = NodeId(next);
-                    next += 1;
                     ids.insert(old, new_id);
                     copy.id = new_id;
                     if old == id {
