@@ -358,6 +358,7 @@ impl Session {
             return self.step_history(&statements);
         }
         let mut run = Run::default();
+        self.cache.prune(&self.world);
         let (scene, definitions) = (self.scene, self.definitions.clone());
         for statement in &statements {
             if let Err(error) = self.execute(&mut run, statement) {

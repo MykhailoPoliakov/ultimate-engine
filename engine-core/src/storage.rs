@@ -275,30 +275,24 @@ pub fn write(root: &Path, old: &Files, new: &Files) -> Result<(), StorageError> 
         }
         return Ok(());
     }
-    // Remove first so a file can be replaced by a directory of the same name.
-    for path in old.keys().filter(|p| !new.contains_key(*p)) {
-        check_path(path)?;
-        let full = root.join(path);
-        let removed = if path.ends_with('/') {
-            fs::remove_dir(&full)
-        } else {
-            fs::remove_file(&full)
-        };
-        match removed {
-            // A directory that gained files is simply kept.
-            Err(e) if e.kind() != io::ErrorKind::NotFound && !path.ends_with('/') => {
-                return Err(StorageError::Io(full, e));
-            }
-            _ => {}
-        }
+    let manifest = crate::project::MANIFEST;
+    fs::create_dir_all(root).map_err(|e| StorageError::Io(root.to_owned(), e))?;
+    let obsolete: Vec<&String> = old.keys().filter(|p| !new.contains_key(*p)).collect();
+    // Only a file standing where a directory must go (or the reverse) is
+    // removed up front; the rest goes after the new manifest is in place.
+    let blocks = |path: &str| {
+        let bare = path.trim_end_matches('/');
+        new.keys()
+            .any(|n| n.trim_end_matches('/') == bare || n.starts_with(&format!("{bare}/")))
+    };
+    for path in obsolete.iter().filter(|p| blocks(p)) {
+        remove(root, path)?;
     }
     // The manifest goes last so it never refers to files not yet written.
-    let manifest = crate::project::MANIFEST;
     let ordered = new
         .iter()
         .filter(|(p, _)| *p != manifest)
         .chain(new.get_key_value(manifest));
-    fs::create_dir_all(root).map_err(|e| StorageError::Io(root.to_owned(), e))?;
     for (path, content) in ordered {
         check_path(path)?;
         let full = root.join(path);
@@ -308,7 +302,28 @@ pub fn write(root: &Path, old: &Files, new: &Files) -> Result<(), StorageError> 
             write_atomic(&full, content)?;
         }
     }
+    for path in obsolete.iter().filter(|p| !blocks(p)) {
+        remove(root, path)?;
+    }
     Ok(())
+}
+
+fn remove(root: &Path, path: &str) -> Result<(), StorageError> {
+    check_path(path)?;
+    let full = root.join(path);
+    let directory = path.ends_with('/');
+    let removed = if directory {
+        fs::remove_dir(&full)
+    } else {
+        fs::remove_file(&full)
+    };
+    match removed {
+        // A directory that gained files is simply kept.
+        Err(e) if e.kind() != io::ErrorKind::NotFound && !directory => {
+            Err(StorageError::Io(full, e))
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

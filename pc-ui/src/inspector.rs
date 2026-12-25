@@ -1,6 +1,8 @@
 //! Right panel: properties of the selected node, or of the scene.
 
-use eframe::egui::{self, Color32, DragValue, RichText, Slider};
+use std::ops::RangeInclusive;
+
+use eframe::egui::{self, Color32, DragValue, RichText};
 use glam::{Vec2, Vec3};
 use ultimate_engine_core::geometry::{Axis, SdfKind, SdfShape};
 use ultimate_engine_core::{
@@ -9,6 +11,20 @@ use ultimate_engine_core::{
 };
 
 use crate::editor::Editor;
+
+/// Sliders that clamp only what the user edits, so merely showing a value set
+/// by a script outside the slider's range does not change it.
+struct Slider;
+
+impl Slider {
+    #[allow(clippy::new_ret_no_self)]
+    fn new<Num: egui::emath::Numeric>(
+        value: &mut Num,
+        range: RangeInclusive<Num>,
+    ) -> egui::Slider<'_> {
+        egui::Slider::new(value, range).clamping(egui::SliderClamping::Edits)
+    }
+}
 
 fn number(ui: &mut egui::Ui, label: &str, value: &mut f32, speed: f32) -> bool {
     ui.horizontal(|ui| {
@@ -26,6 +42,7 @@ fn positive(ui: &mut egui::Ui, label: &str, value: &mut f32) -> bool {
             DragValue::new(value)
                 .speed(0.01)
                 .range(0.001..=10_000.0)
+                .clamp_existing_to_range(false)
                 .max_decimals(3),
         )
         .changed()

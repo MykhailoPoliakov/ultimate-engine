@@ -118,7 +118,7 @@ impl Viewport {
         if pressed(Key::F) {
             self.focus(editor);
         }
-        if pressed(Key::Delete) || pressed(Key::X) {
+        if pressed(Key::X) {
             editor.delete_selection();
         }
         if pressed(Key::Escape) {

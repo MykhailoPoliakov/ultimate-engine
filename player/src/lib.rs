@@ -46,6 +46,8 @@ impl Presenter {
         if size.0 == 0 || size.1 == 0 {
             return;
         }
+        // Edited shapes leave their old meshes behind.
+        self.cache.prune(world);
         self.renderer.render(
             &state.device,
             &state.queue,

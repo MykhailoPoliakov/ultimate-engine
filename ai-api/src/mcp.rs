@@ -193,14 +193,20 @@ impl Server {
                 Ok(vec![text(self.open(path)?)])
             }
             "save" => {
-                if let Some(path) = string("path") {
-                    let path = self.inside(path)?;
-                    self.project = Some(Project::new(path));
+                match string("path") {
+                    Some(path) => {
+                        let path = self.inside(path)?;
+                        let source = self.project.as_ref().map(|p| p.root().to_path_buf());
+                        let project =
+                            Project::save_as(&self.session.world, source.as_deref(), &path, false)
+                                .map_err(|e| e.to_string())?;
+                        self.project = Some(project);
+                    }
+                    None if self.project.is_none() => {
+                        return Err("nothing is open; give a path".into());
+                    }
+                    None => self.save()?,
                 }
-                if self.project.is_none() {
-                    return Err("nothing is open; give a path".into());
-                }
-                self.save()?;
                 Ok(vec![text("saved")])
             }
             other => Err(format!("unknown tool {other}")),

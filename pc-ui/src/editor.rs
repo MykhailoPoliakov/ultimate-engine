@@ -44,6 +44,8 @@ pub struct Editor {
     pub selection: Vec<NodeId>,
     pub log: Vec<(Level, String)>,
     pub game: Option<Game>,
+    /// Changes whenever a different project replaces this one.
+    pub generation: u64,
 }
 
 impl Editor {
@@ -55,6 +57,7 @@ impl Editor {
             selection: Vec::new(),
             log: Vec::new(),
             game: None,
+            generation: 0,
         }
     }
 
@@ -138,6 +141,7 @@ impl Editor {
     }
 
     fn replace_world(&mut self, world: World, project: Option<Project>) {
+        self.generation += 1;
         self.session = Session::new(world);
         self.project = project;
         self.saved_changes = 0;
@@ -146,7 +150,8 @@ impl Editor {
     }
 
     pub fn new_project(&mut self) {
-        let fresh = Self::starter();
+        let mut fresh = Self::starter();
+        fresh.generation = self.generation + 1;
         let log = std::mem::take(&mut self.log);
         *self = fresh;
         self.log = log;
@@ -177,22 +182,21 @@ impl Editor {
         Ok(true)
     }
 
-    pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
+    /// Saves to a new location, taking the project's other files along.
+    pub fn save_as(&mut self, path: PathBuf, overwrite: bool) -> Result<(), String> {
         if self.world().name == "untitled"
             && let Some(name) = path.file_stem().and_then(|n| n.to_str())
         {
             let name = name.to_owned();
             self.apply("rename project", Command::SetWorldName { name })?;
         }
-        let previous = self.project.replace(Project::new(&path));
-        // A dialog already asked about replacing an existing project.
-        match self.save(Project::exists(&path)) {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                self.project = previous;
-                Err(e.to_string())
-            }
-        }
+        let source = self.path().map(Path::to_path_buf);
+        let project = Project::save_as(&self.session.world, source.as_deref(), &path, overwrite)
+            .map_err(|e| e.to_string())?;
+        self.project = Some(project);
+        self.saved_changes = self.session.history.changes();
+        self.info(format!("saved {}", path.display()));
+        Ok(())
     }
 
     /// Files another program (or an AI agent) changed since loading.
@@ -749,7 +753,7 @@ mod tests {
         assert!(e.dirty());
         assert!(!e.save(false).unwrap(), "no location yet");
         let path = dir.join("game.ult");
-        e.save_as(path.clone()).unwrap();
+        e.save_as(path.clone(), false).unwrap();
         assert!(!e.dirty());
         assert_eq!(e.world().name, "test");
         e.run("sphere s");

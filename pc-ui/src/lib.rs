@@ -153,7 +153,7 @@ impl EditorApp {
             } else if Project::exists(&path) {
                 app.perform(Action::Open(path), &cc.egui_ctx);
             } else {
-                let result = app.editor.save_as(path);
+                let result = app.editor.save_as(path, false);
                 app.editor.report(result);
                 app.remember_disk();
             }
@@ -165,7 +165,9 @@ impl EditorApp {
 
     /// Replaces the project with a fresh one built by a script.
     fn load_script(&mut self, script: &str) {
+        let generation = self.editor.generation + 1;
         self.editor = Editor::new(World::new("untitled"));
+        self.editor.generation = generation;
         if self.editor.run(script) {
             self.editor.selection.clear();
         }
@@ -264,7 +266,8 @@ impl EditorApp {
             dialog.set_title("Choose an empty folder").pick_folder()
         };
         let Some(path) = path else { return false };
-        let result = self.editor.save_as(path);
+        // The file dialog asks before replacing; the folder picker does not.
+        let result = self.editor.save_as(path, packed);
         let saved = self.editor.report(result).is_some();
         self.remember_disk();
         saved
@@ -511,7 +514,7 @@ impl EditorApp {
                     .fill(Color32::from_rgb(40, 115, 65))
             };
             if ui.add(button).on_hover_text("F5").clicked() {
-                self.toggle_play();
+                self.toggle_play(&ctx);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let scene = self.editor.scene();
@@ -523,7 +526,13 @@ impl EditorApp {
         });
     }
 
-    fn toggle_play(&mut self) {
+    fn toggle_play(&mut self, ctx: &egui::Context) {
+        // Space and Enter must reach the game, not a focused button.
+        ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
         if self.editor.game.is_some() {
             self.editor.stop();
         } else {
@@ -538,7 +547,7 @@ impl EditorApp {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
         };
         if pressed(Modifiers::NONE, Key::F5) {
-            self.toggle_play();
+            self.toggle_play(ctx);
         }
         if self.editor.game.is_some() {
             return;
@@ -574,6 +583,9 @@ impl EditorApp {
         }
         if pressed(command, Key::A) {
             self.editor.selection = self.editor.scene().roots().map(|n| n.id).collect();
+        }
+        if pressed(Modifiers::NONE, Key::Delete) {
+            self.editor.delete_selection();
         }
     }
 

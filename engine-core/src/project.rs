@@ -61,6 +61,8 @@ pub enum ProjectError {
     Invalid(String),
     /// Files changed since they were loaded.
     ExternallyModified(Vec<String>),
+    /// A different project is already at the destination.
+    Exists(String),
 }
 
 impl fmt::Display for ProjectError {
@@ -77,6 +79,7 @@ impl fmt::Display for ProjectError {
             Self::ExternallyModified(files) => {
                 write!(f, "changed since loading: {}", files.join(", "))
             }
+            Self::Exists(path) => write!(f, "{path} already holds a project"),
         }
     }
 }
@@ -291,6 +294,39 @@ impl Project {
         Ok((project, world))
     }
 
+    /// Saves `world` under a new location, carrying over every file of the
+    /// project at `source`. An existing project at `target` is only replaced
+    /// with `overwrite`.
+    pub fn save_as(
+        world: &World,
+        source: Option<&Path>,
+        target: &Path,
+        overwrite: bool,
+    ) -> Result<Self, ProjectError> {
+        let source = source.filter(|s| *s != target && s.exists());
+        if Self::exists(target) && !overwrite && source != Some(target) {
+            return Err(ProjectError::Exists(target.display().to_string()));
+        }
+        let files = match source {
+            Some(source) => storage::read(source, None)?,
+            None => Files::new(),
+        };
+        if !files.is_empty() || Format::of(target) == Format::Binary && target.is_file() {
+            let mut existing = storage::read(target, None).unwrap_or_default();
+            // Unrelated files in a destination folder stay.
+            if Format::of(target) == Format::Folder {
+                existing.retain(|path, _| files.contains_key(path));
+            }
+            storage::write(target, &existing, &files)?;
+        }
+        let mut project = match Self::open(target) {
+            Ok((project, _)) => project,
+            Err(_) => Self::new(target),
+        };
+        project.save(world, true)?;
+        Ok(project)
+    }
+
     fn conflicts(&self, disk: &Files) -> Vec<String> {
         let mut changed: Vec<String> = self
             .known
@@ -465,6 +501,33 @@ mod tests {
             assert!(!now.keys().any(|k| k.ends_with(".model")));
             assert_eq!(now["Assets/notes.txt"], b"mine");
         }
+    }
+
+    #[test]
+    fn save_as_keeps_extra_files_and_guards_other_projects() {
+        let dir = TempDir::new();
+        let world = sample();
+        let first = dir.0.join("first.ult");
+        Project::new(&first).save(&world, false).unwrap();
+        let old = storage::read(&first, None).unwrap();
+        let mut extra = old.clone();
+        extra.insert("Assets/Textures/wood.png".into(), b"png".to_vec());
+        storage::write(&first, &old, &extra).unwrap();
+
+        for target in [dir.0.join("copy.ult"), dir.0.join("copy")] {
+            Project::save_as(&world, Some(&first), &target, false).unwrap();
+            let files = storage::read(&target, None).unwrap();
+            assert_eq!(files["Assets/Textures/wood.png"], b"png");
+        }
+        let other = World::new("Other");
+        assert!(matches!(
+            Project::save_as(&other, None, &first, false),
+            Err(ProjectError::Exists(_))
+        ));
+        Project::save_as(&other, None, &first, true).unwrap();
+        let files = storage::read(&first, None).unwrap();
+        assert!(!files.contains_key("Assets/Textures/wood.png"));
+        assert!(!files.keys().any(|k| k.ends_with(".model")));
     }
 
     #[test]

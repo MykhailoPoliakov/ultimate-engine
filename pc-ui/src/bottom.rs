@@ -22,6 +22,8 @@ pub enum Tab {
 struct Request {
     conversation: Conversation,
     reply: Receiver<Result<String, String>>,
+    /// The project the request was made about.
+    generation: u64,
 }
 
 struct Code {
@@ -121,6 +123,11 @@ impl Bottom {
         let Ok(reply) = request.reply.try_recv() else {
             return;
         };
+        if request.generation != editor.generation {
+            editor.info("AI reply ignored: another project is open now");
+            self.running = None;
+            return;
+        }
         let step = match reply {
             Ok(reply) => request.conversation.handle(&mut editor.session, &reply),
             Err(error) => Step::Failed(error),
@@ -249,6 +256,7 @@ impl Bottom {
                     self.running = Some(Request {
                         conversation,
                         reply,
+                        generation: editor.generation,
                     });
                 }
                 if ui
