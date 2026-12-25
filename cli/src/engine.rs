@@ -154,7 +154,7 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
             run_script(path, &statement(&words), scene)
         }
         "render" => {
-            options.check(&["scene", "out", "from", "mode", "size", "target"])?;
+            options.check(&["scene", "out", "from", "mode", "size", "target", "time"])?;
             let opened = open(word(0, "project")?, scene)?;
             let width: u32 = match options.get("size") {
                 Some(s) => s.parse().map_err(|_| "--size is a width in pixels")?,
@@ -169,6 +169,10 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
                 target: options.get("target").map(str::to_owned),
                 width,
                 height: width * 3 / 4,
+                time: options
+                    .get("time")
+                    .map(|t| t.parse().map_err(|_| "--time is in seconds"))
+                    .transpose()?,
             };
             let (image, legend) = Preview::default().capture(&opened.session, &shot)?;
             let out = options.get("out").unwrap_or("render.png");

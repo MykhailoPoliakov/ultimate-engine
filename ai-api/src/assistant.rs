@@ -38,7 +38,7 @@ pub fn system_prompt(session: &Session) -> String {
             format!("{name}{params}")
         })
         .collect();
-    let topics = ["shapes", "edit", "materials", "game", "lang"]
+    let topics = ["shapes", "edit", "materials", "game", "anim", "lang"]
         .map(|topic| help(Some(topic)))
         .join("\n");
     format!(

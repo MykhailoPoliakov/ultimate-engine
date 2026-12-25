@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::{self, Color32, DragValue, RichText};
 use glam::{Vec2, Vec3};
+use ultimate_engine_core::animation::Playback;
 use ultimate_engine_core::geometry::{Axis, SdfKind, SdfShape};
 use ultimate_engine_core::{
     Behavior, Body, BodyKind, Command, Geometry, LightKind, Material, MaterialId, Modifier, Node,
@@ -152,8 +153,12 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
 }
 
 fn transform(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
-    let mut t = node.transform;
+    let shown = editor.shown_transform(node);
+    let mut t = shown;
     section(ui, "Transform", |ui| {
+        if let Some(time) = editor.preview.filter(|_| editor.keys_on_edit(node)) {
+            ui.weak(format!("⏺ changes key the pose at {time:.2}s"));
+        }
         ui.weak("Position");
         vector(ui, &mut t.position, 0.02);
         ui.weak("Rotation");
@@ -161,7 +166,17 @@ fn transform(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
         ui.weak("Scale");
         vector(ui, &mut t.scale, 0.01);
     });
-    editor.update_node(node.id, "transform", |n| n.transform = t);
+    let changed = [
+        t.position != shown.position,
+        t.rotation != shown.rotation,
+        t.scale != shown.scale,
+    ];
+    if changed.contains(&true)
+        && let Some(command) = editor.transform_command(node.id, t, changed)
+    {
+        let result = editor.apply_merged(&format!("transform:{}", node.id), "transform", command);
+        editor.report(result);
+    }
 }
 
 fn geometry_fields(ui: &mut egui::Ui, g: &mut Geometry) {
@@ -661,6 +676,19 @@ fn behavior_fields(ui: &mut egui::Ui, editor: &Editor, node: &Node, b: &mut Beha
         }
         Behavior::Goal => {
             ui.weak("touching it wins");
+        }
+        Behavior::Animate(animation) => {
+            ui.weak(format!(
+                "{} keys over {:.2}s; edit them in the Timeline tab",
+                animation.keys.len(),
+                animation.duration()
+            ));
+            ui.horizontal(|ui| {
+                for mode in [Playback::Loop, Playback::Once, Playback::PingPong] {
+                    ui.selectable_value(&mut animation.playback, mode, mode.name());
+                }
+            });
+            ui.checkbox(&mut animation.linear, "constant speed (no easing)");
         }
         Behavior::Script { source } => {
             ui.add(

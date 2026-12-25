@@ -2,7 +2,7 @@
 
 use glam::Vec3;
 use ultimate_engine_core::query::{node_bounds, own_bounds, scene_bounds};
-use ultimate_engine_core::{Aabb, Geometry, MeshCache, Scene, World};
+use ultimate_engine_core::{Aabb, Geometry, MeshCache, Scene, World, animation};
 use ultimate_engine_render::{
     Headless, Image, OrbitCamera, RenderMode, RenderOptions, View, id_legend,
 };
@@ -18,6 +18,8 @@ pub struct Shot {
     pub target: Option<String>,
     pub width: u32,
     pub height: u32,
+    /// Seconds into the animations; the rest pose if not given.
+    pub time: Option<f32>,
 }
 
 impl Default for Shot {
@@ -28,6 +30,7 @@ impl Default for Shot {
             target: None,
             width: 640,
             height: 480,
+            time: None,
         }
     }
 }
@@ -83,7 +86,10 @@ pub struct Preview {
 impl Preview {
     /// The image, plus a colour legend in `ids` mode.
     pub fn capture(&mut self, session: &Session, shot: &Shot) -> Result<(Image, String), String> {
-        let scene = session.current_scene();
+        let posed = shot
+            .time
+            .map(|t| animation::posed(session.current_scene(), t));
+        let scene = posed.as_deref().unwrap_or(session.current_scene());
         let world = &session.world;
         self.cache.prune(world);
         let bounds = match &shot.target {
@@ -100,7 +106,20 @@ impl Preview {
                     b.union(node_bounds(world, scene, id, &mut self.cache))
                 })
             }
-            None => subject(world, scene, &mut self.cache),
+            None => {
+                let bounds = subject(world, scene, &mut self.cache);
+                // Frame the whole motion, so pictures at different times line up.
+                if shot.time.is_some() {
+                    let rest = session.current_scene();
+                    let length = animation::scene_duration(rest);
+                    (0..=8).fold(bounds, |b, i| {
+                        let pose = animation::posed(rest, length * i as f32 / 8.0);
+                        b.union(subject(world, &pose, &mut self.cache))
+                    })
+                } else {
+                    bounds
+                }
+            }
         };
         let view = view(shot, scene, bounds)?;
         let gpu = match self.gpu.take() {

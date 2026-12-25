@@ -16,7 +16,7 @@ ult <command> ...
 
   do <project> <statement>      one scene statement, e.g. ult do g.ult table t
   run <project> <file.ues|->    run a script file
-  render <project> [-o x.png] [--from iso] [--mode ids] [--size 960]
+  render <project> [-o x.png] [--from iso] [--mode ids] [--size 960] [--time 1.5]
   sim <project> [plan]          play headless, e.g. ult sim g.ult 2:right
   play <project>                play in a window
   export <project> <out.glb|obj> for Blender, Unreal and others

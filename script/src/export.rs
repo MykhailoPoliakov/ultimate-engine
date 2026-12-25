@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::Vec3;
+use ultimate_engine_core::animation::{self, Animation, Playback};
 use ultimate_engine_core::geometry::{Axis, SdfKind};
 use ultimate_engine_core::material::to_hex;
 use ultimate_engine_core::world::DEFAULT_SMOOTH_ANGLE;
@@ -176,7 +177,39 @@ fn behavior(b: &Behavior) -> String {
         Behavior::Goal => "goal".into(),
         Behavior::LookAt { target } => format!("lookat={}", quote(target)),
         Behavior::Script { source } => format!("script={}", quote(source)),
+        // Written as `key` statements instead.
+        Behavior::Animate(_) => String::new(),
     }
+}
+
+/// `key` statements recreating an animation of the node called `name`.
+pub fn key_lines(name: &str, animation: &Animation) -> Vec<String> {
+    animation
+        .keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let mut words = vec!["key".to_owned(), quote(name), number(key.time)];
+            for (label, value) in [
+                ("at", key.position),
+                ("rot", key.rotation),
+                ("scale", key.scale),
+            ] {
+                if let Some(value) = value {
+                    words.push(format!("{label}={}", vector(value)));
+                }
+            }
+            if i == 0 {
+                if animation.playback != Playback::Loop {
+                    words.push(animation.playback.name().into());
+                }
+                if animation.linear {
+                    words.push("linear".into());
+                }
+            }
+            words.join(" ")
+        })
+        .collect()
 }
 
 /// Physics, gameplay and meaning.
@@ -204,7 +237,12 @@ pub fn traits(node: &Node) -> Vec<String> {
             out.push("sensor".into());
         }
     }
-    out.extend(node.behaviors.iter().map(behavior));
+    out.extend(
+        node.behaviors
+            .iter()
+            .filter(|b| !matches!(b, Behavior::Animate(_)))
+            .map(behavior),
+    );
     if !node.tags.is_empty() {
         out.push(format!("tag={}", quote(&node.tags.join(","))));
     }
@@ -382,5 +420,15 @@ pub fn scene(world: &World, scene: &Scene, only: Option<NodeId>) -> String {
         .collect();
     lines.extend(code);
     lines.extend(nodes);
+    for node in order.iter().filter_map(|&id| scene.get(id)) {
+        // Raw meshes are only a comment above, so they cannot be keyed.
+        let raw = node
+            .asset()
+            .and_then(|a| world.asset(a))
+            .is_some_and(|a| matches!(a.geometry, Geometry::Mesh { .. }));
+        if let Some(animation) = animation::of(&node.behaviors).filter(|_| !raw) {
+            lines.extend(key_lines(&names[&node.id], animation));
+        }
+    }
     lines.join("\n")
 }

@@ -6,6 +6,7 @@ mod editor;
 mod gizmo;
 mod hierarchy;
 mod inspector;
+mod timeline;
 mod viewport;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -24,7 +25,8 @@ use gizmo::Tool;
 use hierarchy::{Hierarchy, Request};
 use viewport::Viewport;
 
-const EXAMPLES: [(&str, &str); 4] = [
+const EXAMPLES: [(&str, &str); 5] = [
+    ("Animation", include_str!("../../examples/animation.ues")),
     (
         "Dining room",
         include_str!("../../examples/dining_room.ues"),

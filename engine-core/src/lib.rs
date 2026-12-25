@@ -9,6 +9,7 @@
 //! Conventions: right handed, +Y up, -Z forward, metres, Euler XYZ rotations in
 //! degrees, clip-space depth 0..1.
 
+pub mod animation;
 pub mod command;
 pub mod geometry;
 pub mod id;

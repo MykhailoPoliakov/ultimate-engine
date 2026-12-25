@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::animation::Animation;
 use crate::id::{AssetId, MaterialId, NodeId, SceneId};
 use crate::material::rgb;
 use crate::math::{Mat4, Transform, Vec3};
@@ -153,6 +154,8 @@ pub enum Behavior {
     LookAt {
         target: String,
     },
+    /// Keyframed local transform.
+    Animate(Animation),
 }
 
 impl Behavior {
@@ -172,6 +175,7 @@ impl Behavior {
                     && speed.is_finite()
             }
             Behavior::Script { source } => source.len() <= 64 * 1024,
+            Behavior::Animate(animation) => return animation.validate(),
             Behavior::Collect { .. }
             | Behavior::Hazard
             | Behavior::Goal
@@ -194,6 +198,7 @@ impl Behavior {
             Behavior::Goal => "goal",
             Behavior::Script { .. } => "script",
             Behavior::LookAt { .. } => "lookat",
+            Behavior::Animate(_) => "animate",
         }
     }
 }

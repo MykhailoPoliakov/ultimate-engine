@@ -22,6 +22,7 @@ use rapier3d::prelude::{
 };
 use ultimate_engine_core::{
     Behavior, Body, BodyKind, MeshCache, Node, NodeId, NodeKind, Scene, SceneId, Transform, World,
+    animation,
 };
 
 /// Simulation step in seconds.
@@ -196,6 +197,7 @@ fn is_motion(b: &Behavior) -> bool {
             | Behavior::Follow { .. }
             | Behavior::LookAt { .. }
             | Behavior::Script { .. }
+            | Behavior::Animate(_)
     )
 }
 
@@ -244,9 +246,15 @@ fn pose(scene: &Scene, id: NodeId) -> Pose {
 
 impl Game {
     pub fn new(world: &World, scene: SceneId) -> Result<Self, String> {
-        let world = world.clone();
+        let mut world = world.clone();
         let source = world.scene(scene).ok_or("unknown scene")?;
         let gravity = source.environment.gravity;
+        // Colliders are built where animations start, so nothing jumps.
+        if let std::borrow::Cow::Owned(posed) = animation::posed(source, 0.0)
+            && let Some(target) = world.scene_mut(scene)
+        {
+            *target = posed;
+        }
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vec3::new(0.0, -gravity, 0.0);
         physics.integration_parameters.dt = STEP;
@@ -714,6 +722,11 @@ impl Game {
             match behavior {
                 // Physics owns the pose of dynamic bodies.
                 _ if dynamic => {}
+                Behavior::Animate(animation) => {
+                    if let Some(node) = scene.get_mut(id) {
+                        node.transform = animation.sample(time, actor.start);
+                    }
+                }
                 Behavior::Spin { speed } => {
                     if let Some(node) = scene.get_mut(id) {
                         node.transform.rotation += speed * STEP;
@@ -970,6 +983,7 @@ pub fn playtest(game: &mut Game, plan: &[(Vec<Key>, f32)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ultimate_engine_core::animation::{Animation, Keyframe, Playback};
     use ultimate_engine_core::{Asset, Command, Geometry, Light};
 
     struct Builder(World, SceneId);
@@ -1149,6 +1163,34 @@ mod tests {
         let mut game = b.game();
         playtest(&mut game, &[(vec![], 4.0)]);
         assert!(position(&game, "hero").y > 4.0, "{}", game.summary());
+        assert_eq!(game.status().deaths, 0);
+    }
+
+    #[test]
+    fn animated_nodes_follow_their_keys_from_the_first_tick() {
+        let mut b = Builder::new();
+        let key = |time, y| Keyframe {
+            time,
+            position: Some(Vec3::new(0.0, y, 0.0)),
+            ..Keyframe::default()
+        };
+        b.add(
+            "lift",
+            Vec3::new(3.0, 0.2, 3.0),
+            Vec3::ZERO,
+            with(Behavior::Animate(Animation {
+                keys: vec![key(0.0, 1.0), key(2.0, 5.0)],
+                playback: Playback::Once,
+                linear: true,
+            })),
+        );
+        b.add("hero", Vec3::ONE, Vec3::Y * 1.7, player);
+        let mut game = b.game();
+        // The lift starts at its first key, under the hero.
+        assert_eq!(position(&game, "lift").y, 1.0);
+        playtest(&mut game, &[(vec![], 4.0)]);
+        assert!((position(&game, "lift").y - 5.0).abs() < 0.01);
+        assert!(position(&game, "hero").y > 5.0, "{}", game.summary());
         assert_eq!(game.status().deaths, 0);
     }
 

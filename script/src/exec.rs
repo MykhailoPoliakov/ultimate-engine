@@ -5,12 +5,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
+use ultimate_engine_core::animation::{self, Keyframe, Playback};
 use ultimate_engine_core::material::to_hex;
 use ultimate_engine_core::math::degrees_from_quat;
 use ultimate_engine_core::world::DEFAULT_SMOOTH_ANGLE;
 use ultimate_engine_core::{
-    Asset, AssetId, Camera, Command, History, Light, LightKind, Material, MaterialId, MeshCache,
-    Node, NodeId, NodeKind, Scene, SceneId, Transform, World,
+    Asset, AssetId, Behavior, Camera, Command, History, Light, LightKind, Material, MaterialId,
+    MeshCache, Node, NodeId, NodeKind, Scene, SceneId, Transform, World,
 };
 
 use crate::args::{self, Args, Surface, closest};
@@ -39,6 +40,7 @@ pub const VERBS: &[&str] = &[
     "camera",
     "group",
     "set",
+    "key",
     "move",
     "rotate",
     "resize",
@@ -466,23 +468,24 @@ impl Session {
             message,
         };
         let [_, variable, range] = statement.tokens.as_slice() else {
-            return Err(fail("use: for i 8   or   for i 2..6".into()));
+            return Err(fail("use: for i 8, for i 2..6 or for c red,blue".into()));
         };
         let range = run.scope.expand(&range.text).map_err(fail)?;
-        let (from, to) = match range.split_once("..") {
-            Some((a, b)) => (a.to_owned(), b.to_owned()),
-            None => ("0".to_owned(), range),
+        let values: Vec<String> = if let Some((a, b)) = range.split_once("..") {
+            loop_range(run, a, b).map_err(fail)?
+        } else {
+            match args::components(&range).as_slice() {
+                [count] => loop_range(run, "0", count).map_err(fail)?,
+                // A list: numbers and expressions are evaluated, words kept.
+                items => items
+                    .iter()
+                    .map(|v| run.scope.eval(v).map_or_else(|_| (*v).to_owned(), number))
+                    .collect(),
+            }
         };
-        let from = run.scope.eval(&from).map_err(fail)? as i64;
-        let to = run.scope.eval(&to).map_err(fail)? as i64;
-        if to.saturating_sub(from) > 10_000 {
-            return Err(fail("loops are limited to 10000 iterations".into()));
-        }
         let previous = run.scope.variables.get(&variable.text).cloned();
-        for i in from..to {
-            run.scope
-                .variables
-                .insert(variable.text.clone(), i.to_string());
+        for value in values {
+            run.scope.variables.insert(variable.text.clone(), value);
             for inner in &statement.body {
                 self.execute(run, inner)?;
             }
@@ -535,6 +538,7 @@ impl Session {
             "camera" => self.camera(run, args),
             "group" => self.group(run, args),
             "set" => self.set(run, args),
+            "key" => self.key(run, args),
             "move" | "rotate" | "resize" => self.nudge(run, verb, args),
             "delete" => self.delete(run, args),
             "dup" => self.dup(run, args),
@@ -1133,6 +1137,89 @@ impl Session {
         Ok(())
     }
 
+    /// Adds, replaces or deletes keyframes.
+    fn key(&mut self, run: &mut Run, mut args: Args) -> Result<(), String> {
+        let (mut playback, mut linear, mut delete) = (None, None, false);
+        let mut first = true;
+        args.positional.retain(|word| {
+            if std::mem::take(&mut first) {
+                return true;
+            }
+            match word.as_str() {
+                "loop" => playback = Some(Playback::Loop),
+                "once" => playback = Some(Playback::Once),
+                "pingpong" => playback = Some(Playback::PingPong),
+                "linear" => linear = Some(true),
+                "smooth" => linear = Some(false),
+                "delete" => delete = true,
+                _ => return true,
+            }
+            false
+        });
+        let time = args
+            .positional
+            .last()
+            .cloned()
+            .and_then(|t| args::float(&t, "time", &mut run.scope).ok());
+        if let Some(time) = time {
+            if time < 0.0 {
+                return Err("key times start at 0".into());
+            }
+            args.positional.pop();
+        }
+        let channels = [args.has("at"), args.has("rot"), args.has("scale")];
+        let mut given = Transform::default();
+        args::transform(&mut args, &mut given, &mut run.scope)?;
+        args.finish("key", &args::TRANSFORM_KEYS)?;
+        let needs_time = delete || channels.contains(&true);
+        if time.is_none() && (needs_time || playback.is_none() && linear.is_none()) {
+            return Err("use: key target time [at=] [rot=] [scale=] [loop|once|pingpong]".into());
+        }
+
+        for id in self.targets(run, &args, "key")? {
+            let mut node = self.current_scene().get(id).ok_or("node vanished")?.clone();
+            let mut animation = animation::of(&node.behaviors).cloned().unwrap_or_default();
+            match time {
+                Some(time) if delete => {
+                    if !animation.remove_key(time) {
+                        return Err(format!("{} has no key at {}", node.name, number(time)));
+                    }
+                }
+                Some(time) => {
+                    // Without explicit channels the current transform is keyed.
+                    let all = !channels.contains(&true);
+                    let pick = |index: usize, value: Vec3, current: Vec3| {
+                        if all {
+                            Some(current)
+                        } else {
+                            channels[index].then_some(value)
+                        }
+                    };
+                    let current = node.transform;
+                    animation.set_key(Keyframe {
+                        time,
+                        position: pick(0, given.position, current.position),
+                        rotation: pick(1, given.rotation, current.rotation),
+                        scale: pick(2, given.scale, current.scale),
+                    });
+                }
+                None if animation.keys.is_empty() => {
+                    return Err(format!("{} has no keys yet", node.name));
+                }
+                None => {}
+            }
+            animation.playback = playback.unwrap_or(animation.playback);
+            animation.linear = linear.unwrap_or(animation.linear);
+            node.behaviors.retain(|b| b.kind() != "animate");
+            if !animation.keys.is_empty() {
+                node.behaviors.push(Behavior::Animate(animation));
+            }
+            run.report.changed += 1;
+            self.put(run, node)?;
+        }
+        Ok(())
+    }
+
     fn nudge(&mut self, run: &mut Run, verb: &str, mut args: Args) -> Result<(), String> {
         args.finish(verb, &[])?;
         let amount = args
@@ -1498,6 +1585,15 @@ impl Session {
 }
 
 /// Matches a pattern, or the name with a `_2` style suffix.
+fn loop_range(run: &mut Run, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let from = run.scope.eval(from)? as i64;
+    let to = run.scope.eval(to)? as i64;
+    if to.saturating_sub(from) > 10_000 {
+        return Err("loops are limited to 10000 iterations".into());
+    }
+    Ok((from..to).map(|i| i.to_string()).collect())
+}
+
 fn same_part(pattern: &str, name: &str) -> bool {
     glob(pattern, name)
         || name

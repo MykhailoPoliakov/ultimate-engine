@@ -48,7 +48,8 @@ fn tools() -> Value {
                     "from": { "enum": ["iso", "persp", "front", "back", "left", "right", "top", "camera"] },
                     "mode": { "enum": ["shaded", "ids", "wire", "normals"], "description": "ids colours each object and names the colours" },
                     "target": { "type": "string", "description": "node or tag to frame" },
-                    "size": { "type": "integer", "description": "width in pixels, default 512" }
+                    "size": { "type": "integer", "description": "width in pixels, default 512" },
+                    "time": { "type": "number", "description": "seconds into the animations" }
                 }
             }
         },
@@ -176,6 +177,10 @@ impl Server {
                     target: string("target").map(str::to_owned),
                     width,
                     height: width * 3 / 4,
+                    time: arguments
+                        .get("time")
+                        .and_then(Value::as_f64)
+                        .map(|t| t as f32),
                 };
                 let (image, legend) = self.preview.capture(&self.session, &shot)?;
                 let mut content = vec![json!({

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use glam::Vec3;
+use ultimate_engine_core::animation;
 use ultimate_engine_core::query::{node_bounds, raycast, scene_bounds};
 use ultimate_engine_core::{Behavior, Node, NodeId, NodeKind, Ray, World, project};
 use ultimate_engine_runtime::{Game, Key, collisions, playtest};
@@ -293,6 +294,10 @@ impl Session {
         let traits = export::traits(node);
         if !traits.is_empty() {
             lines.push(format!("  {}", traits.join(" ")));
+        }
+        if let Some(animation) = animation::of(&node.behaviors) {
+            let keys = export::key_lines(&node.name, animation);
+            lines.extend(keys.iter().map(|line| format!("  {line}")));
         }
         lines.join("\n")
     }

@@ -1,16 +1,18 @@
 //! Editor state and actions, independent of any drawing so they can be tested.
 //! Every change goes through the session's history and can be undone.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use glam::{Mat4, Vec3};
+use ultimate_engine_core::animation::{self, Keyframe};
 use ultimate_engine_core::interchange::{self, ModelFormat};
 use ultimate_engine_core::project::ProjectError;
 use ultimate_engine_core::query::{node_bounds, raycast};
 use ultimate_engine_core::{
-    Aabb, Asset, AssetId, Command, Geometry, Material, MaterialId, MeshCache, Modifier, Node,
-    NodeId, NodeKind, Project, Ray, Scene, SceneId, Transform, World,
+    Aabb, Asset, AssetId, Behavior, Command, Geometry, Material, MaterialId, MeshCache, Modifier,
+    Node, NodeId, NodeKind, Project, Ray, Scene, SceneId, Transform, World,
 };
 use ultimate_engine_runtime::Game;
 use ultimate_engine_script::Session;
@@ -47,6 +49,8 @@ pub struct Editor {
     pub game: Option<Game>,
     /// Changes whenever a different project replaces this one.
     pub generation: u64,
+    /// Playhead of the timeline while it previews animations.
+    pub preview: Option<f32>,
 }
 
 impl Editor {
@@ -59,6 +63,7 @@ impl Editor {
             log: Vec::new(),
             game: None,
             generation: 0,
+            preview: None,
         }
     }
 
@@ -120,6 +125,124 @@ impl Editor {
 
     pub fn primary(&self) -> Option<NodeId> {
         self.selection.last().copied()
+    }
+
+    /// The scene as shown: posed at the playhead while previewing.
+    pub fn view_scene(&self) -> Cow<'_, Scene> {
+        match self.preview {
+            Some(time) => animation::posed(self.scene(), time),
+            None => Cow::Borrowed(self.scene()),
+        }
+    }
+
+    pub fn shown_transform(&self, node: &Node) -> Transform {
+        match (self.preview, animation::of(&node.behaviors)) {
+            (Some(time), Some(a)) => a.sample(time, node.transform),
+            _ => node.transform,
+        }
+    }
+
+    /// Whether editing this node's transform records keys at the playhead.
+    pub fn keys_on_edit(&self, node: &Node) -> bool {
+        self.preview.is_some() && animation::of(&node.behaviors).is_some()
+    }
+
+    /// Gives a node a new transform. While previewing an animated node this
+    /// keys the changed channels (position, rotation, scale) instead of moving
+    /// the rest pose.
+    pub fn transform_command(
+        &self,
+        id: NodeId,
+        transform: Transform,
+        changed: [bool; 3],
+    ) -> Option<Command> {
+        let mut node = self.node(id)?.clone();
+        match self.preview {
+            Some(time) if self.keys_on_edit(&node) => {
+                let key = Keyframe {
+                    time,
+                    position: changed[0].then_some(transform.position),
+                    rotation: changed[1].then_some(transform.rotation),
+                    scale: changed[2].then_some(transform.scale),
+                };
+                if key.is_empty() {
+                    return None;
+                }
+                for behavior in &mut node.behaviors {
+                    if let Behavior::Animate(a) = behavior {
+                        a.set_key(key);
+                    }
+                }
+            }
+            _ => node.transform = transform,
+        }
+        Some(Command::PutNode {
+            scene: self.scene_id(),
+            node: Box::new(node),
+        })
+    }
+
+    // ---- animation ---------------------------------------------------------
+
+    /// Keys the shown pose of every selected node at `time`.
+    pub fn add_key(&mut self, time: f32) {
+        let commands: Vec<Command> = self
+            .selection
+            .iter()
+            .filter_map(|&id| {
+                let mut node = self.node(id)?.clone();
+                let pose = self.shown_transform(&node);
+                let key = Keyframe {
+                    time,
+                    position: Some(pose.position),
+                    rotation: Some(pose.rotation),
+                    scale: Some(pose.scale),
+                };
+                let mut animation = animation::of(&node.behaviors).cloned().unwrap_or_default();
+                animation.set_key(key);
+                node.behaviors
+                    .retain(|b| !matches!(b, Behavior::Animate(_)));
+                node.behaviors.push(Behavior::Animate(animation));
+                Some(Command::PutNode {
+                    scene: self.scene_id(),
+                    node: Box::new(node),
+                })
+            })
+            .collect();
+        if commands.is_empty() {
+            self.info("select an object to key");
+            return;
+        }
+        let result = self.apply("add key", Command::Batch { commands });
+        self.report(result);
+    }
+
+    /// Removes the keys at `time` from the selected nodes.
+    pub fn delete_keys(&mut self, time: f32) {
+        let commands: Vec<Command> = self
+            .selection
+            .iter()
+            .filter_map(|&id| {
+                let mut node = self.node(id)?.clone();
+                let mut animation = animation::of(&node.behaviors)?.clone();
+                if !animation.remove_key(time) {
+                    return None;
+                }
+                node.behaviors
+                    .retain(|b| !matches!(b, Behavior::Animate(_)));
+                if !animation.keys.is_empty() {
+                    node.behaviors.push(Behavior::Animate(animation));
+                }
+                Some(Command::PutNode {
+                    scene: self.scene_id(),
+                    node: Box::new(node),
+                })
+            })
+            .collect();
+        if !commands.is_empty() {
+            let result = self.apply("delete key", Command::Batch { commands });
+            self.report(result);
+        }
     }
 
     // ---- project -----------------------------------------------------------
@@ -584,8 +707,8 @@ impl Editor {
     /// Clicking in the viewport selects the whole object first, and a part of it
     /// on the next click.
     pub fn pick(&mut self, ray: Ray, cache: &mut MeshCache, additive: bool) {
-        let scene = self.session.current_scene();
-        let hit = raycast(&self.session.world, scene, ray, cache);
+        let scene = self.view_scene();
+        let hit = raycast(&self.session.world, &scene, ray, cache);
         let Some(hit) = hit else {
             if !additive {
                 self.selection.clear();
@@ -593,6 +716,7 @@ impl Editor {
             return;
         };
         let chain: Vec<NodeId> = scene.ancestors(hit.node).map(|n| n.id).collect();
+        drop(scene);
         let target = match self
             .primary()
             .and_then(|p| chain.iter().position(|&c| c == p))
@@ -766,6 +890,27 @@ mod tests {
             false,
         );
         assert!(e.selection.is_empty());
+    }
+
+    #[test]
+    fn editing_while_previewing_keys_instead_of_moving_the_rest_pose() {
+        let mut e = editor();
+        let solo = id(&e, "solo");
+        e.selection = vec![solo];
+        e.add_key(0.0);
+        e.add_key(2.0);
+        e.preview = Some(2.0);
+        let mut moved = e.node(solo).unwrap().transform;
+        moved.position.y = 3.0;
+        let command = e.transform_command(solo, moved, [true, false, false]);
+        e.apply("move", command.unwrap()).unwrap();
+        assert_eq!(e.node(solo).unwrap().transform.position.y, 0.5);
+        assert_eq!(e.view_scene().world_position(solo).y, 3.0);
+        e.preview = Some(1.0);
+        assert_eq!(e.view_scene().world_position(solo).y, 1.75);
+        e.delete_keys(2.0);
+        e.delete_keys(0.0);
+        assert!(animation::of(&e.node(solo).unwrap().behaviors).is_none());
     }
 
     #[test]

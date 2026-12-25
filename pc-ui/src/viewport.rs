@@ -118,6 +118,12 @@ impl Viewport {
         if pressed(Key::F) {
             self.focus(editor);
         }
+        if pressed(Key::K) {
+            match editor.preview {
+                Some(time) => editor.add_key(time),
+                None => editor.info("open the Timeline tab to set keys"),
+            }
+        }
         if pressed(Key::X) {
             editor.delete_selection();
         }
@@ -127,7 +133,9 @@ impl Viewport {
     }
 
     fn gizmo_origin(&self, editor: &Editor) -> Option<Vec3> {
-        editor.primary().map(|id| editor.scene().world_position(id))
+        editor
+            .primary()
+            .map(|id| editor.view_scene().world_position(id))
     }
 
     fn begin_drag(
@@ -149,7 +157,7 @@ impl Viewport {
             gizmo::along_axis(origin, direction, view.ray(ndc, viewport.x / viewport.y))
         };
         let Some(start) = start else { return };
-        let scene = editor.scene();
+        let scene = editor.view_scene();
         let nodes = editor
             .selected_roots()
             .into_iter()
@@ -194,15 +202,13 @@ impl Viewport {
 
         let mut commands = Vec::new();
         for dragged in &drag.nodes {
-            let Some(mut node) = editor.node(dragged.id).cloned() else {
-                continue;
-            };
-            node.transform = dragged.local;
-            match self.tool {
+            let mut transform = dragged.local;
+            let changed = match self.tool {
                 Tool::Move => {
                     let distance = snap(value - drag.start, SNAP_DISTANCE, snapping);
                     let moved = Mat4::from_translation(axis * distance) * dragged.world;
-                    node.transform.position = (dragged.parent_inverse * moved).w_axis.truncate();
+                    transform.position = (dragged.parent_inverse * moved).w_axis.truncate();
+                    [true, false, false]
                 }
                 Tool::Rotate => {
                     let degrees = snap((value - drag.start).to_degrees(), SNAP_ANGLE, snapping);
@@ -212,28 +218,28 @@ impl Viewport {
                         && other.length() < 1e-4
                         && dragged.world.w_axis.truncate().distance(drag.origin) < 1e-4
                     {
-                        node.transform.rotation = dragged.local.rotation + axis * degrees;
+                        transform.rotation = dragged.local.rotation + axis * degrees;
                     } else {
                         let turn = Mat4::from_translation(drag.origin)
                             * Mat4::from_axis_angle(axis, degrees.to_radians())
                             * Mat4::from_translation(-drag.origin);
-                        node.transform =
+                        transform =
                             Transform::from_matrix(dragged.parent_inverse * turn * dragged.world);
                     }
+                    let moved = !transform.position.abs_diff_eq(dragged.local.position, 1e-4);
+                    [moved, true, false]
                 }
                 Tool::Scale => {
                     if drag.start.abs() < 1e-4 {
                         continue;
                     }
                     let factor = snap(value / drag.start, 0.1, snapping).max(0.01);
-                    node.transform.scale[drag.axis] = dragged.local.scale[drag.axis] * factor;
+                    transform.scale[drag.axis] = dragged.local.scale[drag.axis] * factor;
+                    [false, false, true]
                 }
-                Tool::Select => {}
-            }
-            commands.push(Command::PutNode {
-                scene: editor.scene_id(),
-                node: Box::new(node),
-            });
+                Tool::Select => continue,
+            };
+            commands.extend(editor.transform_command(dragged.id, transform, changed));
         }
         let result = editor.apply_merged("gizmo", "transform", Command::Batch { commands });
         editor.report(result);
@@ -311,7 +317,7 @@ impl Viewport {
             state,
             rect,
             editor.world(),
-            editor.scene(),
+            &editor.view_scene(),
             &view,
             &options,
         );

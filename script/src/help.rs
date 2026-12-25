@@ -11,7 +11,7 @@ Scripts are atomic (an error changes nothing) and undo as one step.
     chair at={cos($i*90)*1.3},0,{sin($i*90)*1.3} rot={-90-$i*90}
   end
   ls
-Topics: help shapes | edit | materials | game | lang | query | defs";
+Topics: help shapes | edit | materials | game | anim | lang | query | defs";
 
 const SHAPES: &str = "\
 box size=x,y,z [bevel=r]      sphere r=      cylinder r= h= [top=]   cone r= h=
@@ -57,10 +57,18 @@ jump/action; game.time/score; find(name); add_score(n); win(); log(text).
 Longer code:   code Source/Scripts/x.lua ... endcode   then script=@Source/Scripts/x.lua
 Keys in play: WASD/arrows, space jumps, E acts. Test with: sim 2:right 0.5:right+jump";
 
+const ANIM: &str = "\
+key targets... time [at=] [rot=] [scale=]    no channels = key the current pose
+  [loop|once|pingpong] [linear]              (default: eased loop)
+key door 0 rot=0        key door 1.5 rot=0,90,0 pingpong
+key door 1.5 delete     set door -animate (remove all keys)
+Animations play in the game and with `ult render --time`. Physics (dynamic
+bodies) overrides keys.";
+
 const LANG: &str = "\
 let r 4          variables: $r, or r inside {expressions}
 {expr}           + - * / % sin cos tan sqrt abs min max floor round rand(a,b) pi
-for i 8 ... end  (or for i 2..6)       seed 7  (repeatable randomness)
+for i 8 ... end  (or for i 2..6, for c red,blue,-1)   seed 7 (repeatable random)
 def name p=default ... end             then: name instance at= rot= p=value
   Nodes made inside belong to the instance's group; reach them as instance.node.
 scene name       switch to (or create) a scene      project \"Title\"
@@ -82,6 +90,7 @@ pub fn help(topic: Option<&str>) -> &'static str {
         Some("edit") => EDIT,
         Some("materials" | "mats") => MATERIALS,
         Some("game") => GAME,
+        Some("anim" | "animation" | "key") => ANIM,
         Some("lang") => LANG,
         Some("query") => QUERY,
         Some("defs") => "Run `defs` to list generators and their parameters.",

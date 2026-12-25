@@ -360,3 +360,54 @@ fn projects_survive_both_formats() {
             .any(|n| n.behaviors.iter().any(player))
     );
 }
+
+#[test]
+fn bundled_examples_run() {
+    for script in [
+        include_str!("../../examples/animation.ues"),
+        include_str!("../../examples/dining_room.ues"),
+        include_str!("../../examples/platformer.ues"),
+        include_str!("../../examples/showcase.ues"),
+        include_str!("../../examples/village.ues"),
+    ] {
+        run(&mut session(), script);
+    }
+}
+
+#[test]
+fn loops_walk_lists_of_values() {
+    let mut s = session();
+    run(
+        &mut s,
+        "for side -1,1\n  box post{side} at={side*2},0,0\nend\nfor c red,blue\n  box $c color=$c\nend",
+    );
+    assert_eq!(position(&s, "post-1"), [-2.0, 0.0, 0.0]);
+    assert!(run(&mut s, "ls blue").contains("blue"));
+}
+
+#[test]
+fn keys_animate_nodes_and_export_back() {
+    let mut s = session();
+    run(&mut s, "box door at=1,1,0\nbox lamp at=0,3,0");
+    run(
+        &mut s,
+        "key door 0\nkey door 1.5 rot=90 pingpong\nkey door lamp 2 at=4,1,0 linear",
+    );
+    let info = run(&mut s, "info door");
+    assert!(
+        info.contains("key door 0 at=1,1,0 rot=0,0,0 scale=1,1,1 pingpong linear"),
+        "{info}"
+    );
+    assert!(info.contains("key door 1.5 rot=0,90,0"), "{info}");
+    let exported = run(&mut s, "export");
+    let mut copy = session();
+    run(&mut copy, &exported);
+    assert_eq!(run(&mut copy, "export"), exported);
+
+    run(&mut s, "key door 0 delete\nset lamp -animate");
+    assert!(!run(&mut s, "info door").contains("key door 0"));
+    assert!(!run(&mut s, "info lamp").contains("key lamp"));
+    assert!(s.run("key lamp once").is_err(), "nothing to change");
+    assert!(s.run("key door 7 delete").is_err());
+    assert!(s.run("key door rot=90").is_err(), "a time is needed");
+}

@@ -9,11 +9,13 @@ use ultimate_engine_core::Command;
 use ultimate_engine_script::help;
 
 use crate::editor::{Editor, Level};
+use crate::timeline::Timeline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Console,
+    Timeline,
     Assistant,
     Code,
     Help,
@@ -45,6 +47,7 @@ pub struct Bottom {
     running: Option<Request>,
     code: Option<Code>,
     topic: &'static str,
+    timeline: Timeline,
 }
 
 fn environment(name: &str) -> String {
@@ -66,6 +69,7 @@ impl Default for Bottom {
             running: None,
             code: None,
             topic: "",
+            timeline: Timeline::default(),
         }
     }
 }
@@ -158,6 +162,7 @@ impl Bottom {
         ui.horizontal(|ui| {
             for (tab, label) in [
                 (Tab::Console, "⌨ Console"),
+                (Tab::Timeline, "⏱ Timeline"),
                 (Tab::Assistant, "✨ AI"),
                 (Tab::Code, "📄 Code"),
                 (Tab::Help, "❓ Help"),
@@ -174,7 +179,17 @@ impl Bottom {
             }
         });
         ui.separator();
+        // The viewport previews animations only while the timeline is open.
+        if self.tab == Tab::Timeline && editor.game.is_none() {
+            self.timeline.advance(ui.ctx(), editor);
+            self.timeline.show(ui, editor);
+            editor.preview = Some(self.timeline.playhead);
+        } else {
+            self.timeline.stop();
+            editor.preview = None;
+        }
         match self.tab {
+            Tab::Timeline => {}
             Tab::Console => self.console(ui, editor),
             Tab::Assistant => self.assistant(ui, editor),
             Tab::Code => self.code(ui, editor),
@@ -377,6 +392,7 @@ impl Bottom {
                 ("edit", "Editing"),
                 ("materials", "Materials"),
                 ("game", "Games"),
+                ("anim", "Animation"),
                 ("lang", "Language"),
                 ("query", "Queries"),
             ] {
