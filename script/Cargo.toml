@@ -1,0 +1,9 @@
+[package]
+name = "ultimate-engine-script"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glam.workspace = true
+ultimate-engine-core.workspace = true
+ultimate-engine-runtime.workspace = true

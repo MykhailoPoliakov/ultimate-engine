@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine-core", "render", "runtime", "cli"]
+members = ["engine-core", "render", "runtime", "script", "cli"]
 default-members = ["cli"]
 resolver = "3"
 

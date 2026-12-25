@@ -1440,6 +1440,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ultimate-engine-script"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "ultimate-engine-core",
+ "ultimate-engine-runtime",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"

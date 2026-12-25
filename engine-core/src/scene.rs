@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{AssetId, MaterialId, NodeId, SceneId};
+use crate::material::rgb;
 use crate::math::{Mat4, Transform, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +28,7 @@ impl Light {
     pub fn sun() -> Self {
         Self {
             kind: LightKind::Sun,
-            color: [1.0, 0.96, 0.9],
+            color: rgb(0xfff5e6),
             intensity: 3.0,
             range: 0.0,
         }
@@ -36,7 +37,7 @@ impl Light {
     pub fn point() -> Self {
         Self {
             kind: LightKind::Point,
-            color: [1.0, 0.85, 0.65],
+            color: rgb(0xffd9a6),
             intensity: 6.0,
             range: 10.0,
         }
@@ -269,8 +270,8 @@ pub struct Environment {
 impl Default for Environment {
     fn default() -> Self {
         Self {
-            sky_top: [0.13, 0.16, 0.24],
-            sky_horizon: [0.36, 0.40, 0.48],
+            sky_top: rgb(0x21293d),
+            sky_horizon: rgb(0x5c667a),
             ambient: 0.55,
             gravity: 9.81,
         }
