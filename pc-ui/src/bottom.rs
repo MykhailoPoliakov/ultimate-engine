@@ -9,6 +9,7 @@ use ultimate_engine_core::Command;
 use ultimate_engine_script::help;
 
 use crate::editor::{Editor, Level};
+use crate::team_panel::{TeamForm, TeamRequest};
 use crate::timeline::Timeline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub enum Tab {
     Assistant,
     Code,
     Help,
+    Team,
 }
 
 struct Request {
@@ -48,6 +50,7 @@ pub struct Bottom {
     code: Option<Code>,
     topic: &'static str,
     timeline: Timeline,
+    team: TeamForm,
 }
 
 fn environment(name: &str) -> String {
@@ -70,6 +73,7 @@ impl Default for Bottom {
             code: None,
             topic: "",
             timeline: Timeline::default(),
+            team: TeamForm::default(),
         }
     }
 }
@@ -158,12 +162,13 @@ impl Bottom {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
+    pub fn show(&mut self, ui: &mut egui::Ui, editor: &mut Editor) -> Option<TeamRequest> {
         ui.horizontal(|ui| {
             for (tab, label) in [
                 (Tab::Console, "⌨ Console"),
                 (Tab::Timeline, "⏱ Timeline"),
                 (Tab::Assistant, "✨ AI"),
+                (Tab::Team, "👥 Team"),
                 (Tab::Code, "📄 Code"),
                 (Tab::Help, "❓ Help"),
             ] {
@@ -190,11 +195,13 @@ impl Bottom {
         }
         match self.tab {
             Tab::Timeline => {}
+            Tab::Team => return self.team.show(ui, editor),
             Tab::Console => self.console(ui, editor),
             Tab::Assistant => self.assistant(ui, editor),
             Tab::Code => self.code(ui, editor),
             Tab::Help => self.help(ui),
         }
+        None
     }
 
     fn log(ui: &mut egui::Ui, editor: &Editor, height: f32) {

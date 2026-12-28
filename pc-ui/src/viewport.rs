@@ -3,6 +3,7 @@
 use eframe::egui::{self, Key, PointerButton};
 use eframe::egui_wgpu::RenderState;
 use glam::{Mat4, Vec2, Vec3};
+use ultimate_engine_core::query::node_bounds;
 use ultimate_engine_core::{Command, NodeId, Transform};
 use ultimate_engine_player::{Presenter, game_view, hud, read_input};
 use ultimate_engine_render::{OrbitCamera, RenderMode, RenderOptions, View};
@@ -10,6 +11,7 @@ use ultimate_engine_runtime::Input;
 
 use crate::editor::Editor;
 use crate::gizmo::{self, Tool};
+use crate::team_panel;
 
 const ORBIT: f32 = 0.008;
 const SNAP_DISTANCE: f32 = 0.25;
@@ -135,6 +137,7 @@ impl Viewport {
     fn gizmo_origin(&self, editor: &Editor) -> Option<Vec3> {
         editor
             .primary()
+            .filter(|&id| !editor.read_only(id))
             .map(|id| editor.view_scene().world_position(id))
     }
 
@@ -161,6 +164,7 @@ impl Viewport {
         let nodes = editor
             .selected_roots()
             .into_iter()
+            .filter(|&id| !editor.read_only(id))
             .filter_map(|id| {
                 let node = scene.get(id)?;
                 let parent = node
@@ -321,6 +325,7 @@ impl Viewport {
             &view,
             &options,
         );
+        self.teammates(ui, editor, &view, rect);
         let hint = if editor.scene().is_empty() {
             "Empty scene. Use Add, or type `table` in the console."
         } else {
@@ -333,6 +338,57 @@ impl Viewport {
             egui::FontId::proportional(11.5),
             egui::Color32::from_white_alpha(130),
         );
+    }
+
+    /// Boxes around what teammates have selected, with their names.
+    fn teammates(&mut self, ui: &egui::Ui, editor: &Editor, view: &View, rect: egui::Rect) {
+        let Some(team) = &editor.team else { return };
+        let scene = editor.view_scene();
+        let size = Vec2::new(rect.width().max(1.0), rect.height().max(1.0));
+        let screen =
+            |p: Vec3| gizmo::to_screen(view, size, p).map(|s| rect.min + egui::vec2(s.x, s.y));
+        let painter = ui.painter_at(rect);
+        let others = team
+            .peers
+            .iter()
+            .filter(|p| p.id != team.me && p.scene == Some(scene.id));
+        for peer in others {
+            let color = team_panel::color(peer);
+            for &id in peer.selection.iter().take(64) {
+                let bounds = node_bounds(editor.world(), &scene, id, self.presenter.cache());
+                if bounds.is_empty() {
+                    continue;
+                }
+                let (a, b) = (bounds.min, bounds.max);
+                let corner = |i: usize| {
+                    Vec3::new(
+                        if i & 1 == 0 { a.x } else { b.x },
+                        if i & 2 == 0 { a.y } else { b.y },
+                        if i & 4 == 0 { a.z } else { b.z },
+                    )
+                };
+                for i in 0..8 {
+                    for bit in [1, 2, 4] {
+                        if i & bit == 0
+                            && let (Some(from), Some(to)) =
+                                (screen(corner(i)), screen(corner(i | bit)))
+                        {
+                            painter.line_segment([from, to], egui::Stroke::new(1.5_f32, color));
+                        }
+                    }
+                }
+                let top = Vec3::new((a.x + b.x) * 0.5, b.y, (a.z + b.z) * 0.5);
+                if let Some(at) = screen(top) {
+                    painter.text(
+                        at + egui::vec2(0.0, -6.0),
+                        egui::Align2::CENTER_BOTTOM,
+                        &peer.name,
+                        egui::FontId::proportional(12.0),
+                        color,
+                    );
+                }
+            }
+        }
     }
 
     fn play(

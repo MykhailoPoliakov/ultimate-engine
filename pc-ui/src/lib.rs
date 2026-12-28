@@ -6,6 +6,8 @@ mod editor;
 mod gizmo;
 mod hierarchy;
 mod inspector;
+mod team;
+mod team_panel;
 mod timeline;
 mod viewport;
 
@@ -14,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText};
+use ultimate_engine_collab::{identity, is_url};
 use ultimate_engine_core::storage::EXTENSION;
 use ultimate_engine_core::{Project, World};
 use ultimate_engine_render::RenderMode;
@@ -23,6 +26,8 @@ pub use editor::Editor;
 use bottom::Bottom;
 use gizmo::Tool;
 use hierarchy::{Hierarchy, Request};
+use team::split_invite;
+use team_panel::TeamRequest;
 use viewport::Viewport;
 
 const EXAMPLES: [(&str, &str); 5] = [
@@ -48,6 +53,11 @@ enum Action {
     New,
     Open(PathBuf),
     Example(&'static str),
+    Join {
+        address: String,
+        name: String,
+        key: String,
+    },
     Quit,
 }
 
@@ -147,7 +157,18 @@ impl EditorApp {
             title: String::new(),
         };
         if let Some(path) = start {
-            if path.extension().is_some_and(|e| e == "ues") {
+            let text = path.to_string_lossy().into_owned();
+            if is_url(&text) {
+                let (address, key) = split_invite(&text);
+                match identity(None, key) {
+                    Ok((name, key)) => {
+                        let (address, ctx) = (address.to_owned(), cc.egui_ctx.clone());
+                        app.editor
+                            .join(&address, &name, &key, move || ctx.request_repaint());
+                    }
+                    Err(e) => app.editor.error(e),
+                }
+            } else if path.extension().is_some_and(|e| e == "ues") {
                 match std::fs::read_to_string(&path) {
                     Ok(script) => app.load_script(&script),
                     Err(e) => app.editor.error(format!("{}: {e}", path.display())),
@@ -232,7 +253,15 @@ impl EditorApp {
                 self.viewport.focus(&self.editor);
             }
             Action::Example(script) => self.load_script(script),
+            Action::Join { address, name, key } => {
+                self.editor.leave();
+                let ctx = ctx.clone();
+                self.editor
+                    .join(&address, &name, &key, move || ctx.request_repaint());
+            }
             Action::Quit => {
+                // A host saves and stops serving.
+                self.editor.leave();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -240,8 +269,40 @@ impl EditorApp {
         self.remember_disk();
     }
 
+    fn team(&mut self, request: TeamRequest, ctx: &egui::Context) {
+        match request {
+            TeamRequest::Share {
+                port,
+                local_only,
+                name,
+            } => {
+                if self.editor.path().is_none() && !self.save_as(true) {
+                    return;
+                }
+                let ctx = ctx.clone();
+                let result = self
+                    .editor
+                    .host(port, local_only, &name, move || ctx.request_repaint());
+                self.editor.report(result);
+                self.remember_disk();
+            }
+            TeamRequest::Join { address, name, key } => {
+                self.request(Action::Join { address, name, key }, ctx);
+            }
+            TeamRequest::Leave => {
+                self.editor.leave();
+                self.viewport.focus(&self.editor);
+                self.remember_disk();
+            }
+        }
+    }
+
     /// Returns whether the project ended up saved.
     fn save(&mut self) -> bool {
+        // Unconfirmed team edits can only be kept in a copy.
+        if self.editor.team.is_some() && self.editor.dirty() {
+            return self.save_as(true);
+        }
         let saved = match self.editor.save(false) {
             Ok(true) => true,
             Ok(false) => self.save_as(true),
@@ -547,6 +608,22 @@ impl EditorApp {
                 if self.editor.dirty() {
                     ui.weak("unsaved ·");
                 }
+                if let Some(team) = &self.editor.team {
+                    ui.separator();
+                    for peer in team.peers.iter().rev() {
+                        let initial = peer.name.chars().next().unwrap_or('?');
+                        ui.label(
+                            RichText::new(format!(" {} ", initial.to_uppercase()))
+                                .background_color(team_panel::color(peer))
+                                .color(Color32::BLACK)
+                                .strong(),
+                        )
+                        .on_hover_text(&peer.name);
+                    }
+                    if !team.joined() {
+                        ui.weak("joining…");
+                    }
+                }
             });
         });
     }
@@ -681,11 +758,15 @@ impl eframe::App for EditorApp {
         }
 
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.top_bar(ui));
-        egui::TopBottomPanel::bottom("bottom")
+        let request = egui::TopBottomPanel::bottom("bottom")
             .resizable(true)
             .default_height(170.0)
             .min_height(90.0)
-            .show(ctx, |ui| self.bottom.show(ui, &mut self.editor));
+            .show(ctx, |ui| self.bottom.show(ui, &mut self.editor))
+            .inner;
+        if let Some(request) = request {
+            self.team(request, ctx);
+        }
         let playing = self.editor.game.is_some();
         egui::SidePanel::left("hierarchy")
             .resizable(true)
@@ -722,6 +803,10 @@ impl eframe::App for EditorApp {
         // A finished drag or slider becomes its own undo step.
         if !ctx.input(|i| i.pointer.any_down()) {
             self.editor.end_drag();
+        }
+        // After this frame's edits, so they are sent right away.
+        if let Some(wait) = self.editor.sync_team() {
+            ctx.request_repaint_after(wait);
         }
     }
 }

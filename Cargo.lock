@@ -3237,6 +3237,7 @@ dependencies = [
  "glam 0.33.12",
  "rfd",
  "ultimate-engine-ai",
+ "ultimate-engine-collab",
  "ultimate-engine-core",
  "ultimate-engine-player",
  "ultimate-engine-render",

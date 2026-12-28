@@ -12,6 +12,7 @@ use ultimate_engine_core::{
 };
 
 use crate::editor::Editor;
+use crate::team_panel;
 
 /// Sliders that clamp only what the user edits, so merely showing a value set
 /// by a script outside the slider's range does not change it.
@@ -119,6 +120,17 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor) {
             let Some(node) = editor.node(id).cloned() else {
                 return;
             };
+            if let Some(peer) = editor.holder(id) {
+                ui.colored_label(
+                    team_panel::color(peer),
+                    format!("🔒 {} is editing this", peer.name),
+                );
+            } else if editor.read_only(id) {
+                ui.weak("🔒 you have view-only access");
+            }
+            if editor.read_only(id) {
+                ui.disable();
+            }
             header(ui, editor, &node);
             transform(ui, editor, &node);
             match &node.kind {

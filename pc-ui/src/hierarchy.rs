@@ -5,6 +5,7 @@ use glam::Vec3;
 use ultimate_engine_core::{Behavior, LightKind, Material, Node, NodeId, NodeKind};
 
 use crate::editor::Editor;
+use crate::team_panel;
 use crate::viewport::Viewport;
 
 #[derive(Default)]
@@ -247,6 +248,10 @@ impl Hierarchy {
                     .clicked()
                 {
                     editor.update_node(id, "visibility", |n| n.visible = !n.visible);
+                }
+                if let Some(peer) = editor.holder(id) {
+                    ui.label(RichText::new("🔒").color(team_panel::color(peer)).small())
+                        .on_hover_text(format!("{} is editing this", peer.name));
                 }
             });
         });

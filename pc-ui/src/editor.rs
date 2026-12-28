@@ -17,6 +17,8 @@ use ultimate_engine_core::{
 use ultimate_engine_runtime::Game;
 use ultimate_engine_script::Session;
 
+use crate::team::TeamSession;
+
 const LOG_LIMIT: usize = 500;
 
 /// `name`, or `name_2`, `name_3`... not yet in `taken`, which it joins.
@@ -51,6 +53,8 @@ pub struct Editor {
     pub generation: u64,
     /// Playhead of the timeline while it previews animations.
     pub preview: Option<f32>,
+    /// Set while working with others.
+    pub team: Option<TeamSession>,
 }
 
 impl Editor {
@@ -64,6 +68,7 @@ impl Editor {
             game: None,
             generation: 0,
             preview: None,
+            team: None,
         }
     }
 
@@ -251,20 +256,34 @@ impl Editor {
         self.project.as_ref().map(Project::root)
     }
 
+    /// Stops writing the project file, for when a team server takes over.
+    pub fn release_project(&mut self) {
+        self.project = None;
+    }
+
+    /// Whether quitting now would lose work.
     pub fn dirty(&self) -> bool {
-        self.session.history.changes() != self.saved_changes
+        match &self.team {
+            // The server saves; only unconfirmed edits could be lost.
+            Some(team) => team.pending() > 0,
+            None => self.session.history.changes() != self.saved_changes,
+        }
     }
 
     pub fn title(&self) -> String {
         let mark = if self.dirty() { "● " } else { "" };
-        let place = self
-            .path()
-            .and_then(|p| p.file_name())
-            .map_or_else(String::new, |n| format!(" ({})", n.to_string_lossy()));
+        let place = match &self.team {
+            Some(team) => format!(" (team, {} online)", team.peers.len()),
+            None => self
+                .path()
+                .and_then(|p| p.file_name())
+                .map_or_else(String::new, |n| format!(" ({})", n.to_string_lossy())),
+        };
         format!("{mark}{}{place} — Ultimate Engine", self.world().name)
     }
 
     fn replace_world(&mut self, world: World, project: Option<Project>) {
+        self.team = None;
         self.generation += 1;
         self.session = Session::new(world);
         self.project = project;
@@ -296,6 +315,10 @@ impl Editor {
 
     /// Saves to the current location; `Ok(false)` when there is none yet.
     pub fn save(&mut self, force: bool) -> Result<bool, ProjectError> {
+        if self.team.is_some() {
+            self.info("the team server saves every change");
+            return Ok(true);
+        }
         let Some(project) = &mut self.project else {
             return Ok(false);
         };
@@ -306,8 +329,15 @@ impl Editor {
         Ok(true)
     }
 
-    /// Saves to a new location, taking the project's other files along.
+    /// Saves to a new location, taking the project's other files along. In a
+    /// team this writes a copy and keeps working with the team.
     pub fn save_as(&mut self, path: PathBuf, overwrite: bool) -> Result<(), String> {
+        if self.team.is_some() {
+            Project::save_as(&self.session.world, None, &path, overwrite)
+                .map_err(|e| e.to_string())?;
+            self.info(format!("saved a copy to {}", path.display()));
+            return Ok(());
+        }
         if self.world().name == "untitled"
             && let Some(name) = path.file_stem().and_then(|n| n.to_str())
         {
