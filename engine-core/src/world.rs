@@ -87,6 +87,7 @@ pub struct World {
     pub(crate) scenes: IndexMap<SceneId, Scene>,
     /// Code that belongs to the project, keyed by path below `Source/`.
     pub(crate) sources: IndexMap<String, String>,
+    pub(crate) id_block: Option<(u64, u64)>,
 }
 
 impl World {
@@ -99,6 +100,24 @@ impl World {
             materials: IndexMap::new(),
             scenes: IndexMap::new(),
             sources: IndexMap::new(),
+            id_block: None,
+        }
+    }
+
+    /// New nodes get ids from `start..start + len` in every scene. Used by
+    /// team members so their new objects never share an id.
+    pub fn set_id_block(&mut self, start: u64, len: u64) {
+        let end = start.saturating_add(len);
+        self.id_block = Some((start, end));
+        for scene in self.scenes.values_mut() {
+            scene.reserve(start, end);
+        }
+    }
+
+    /// Keeps handing out ids from the same block as `other`.
+    pub fn clone_id_block(&mut self, other: &World) {
+        if let Some((start, end)) = other.id_block {
+            self.set_id_block(start, end - start);
         }
     }
 

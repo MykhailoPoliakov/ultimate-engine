@@ -1,0 +1,19 @@
+[package]
+name = "ultimate-engine-collab"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ult-server"
+path = "src/bin/ult-server.rs"
+
+[dependencies]
+ctrlc.workspace = true
+hmac.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tungstenite.workspace = true
+ultimate-engine-core.workspace = true
+uuid.workspace = true

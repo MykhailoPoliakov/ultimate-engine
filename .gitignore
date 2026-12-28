@@ -1,1 +1,4 @@
 /target
+# Team server keys and backups live next to projects.
+*.team.json
+*.backups/

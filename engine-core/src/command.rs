@@ -203,7 +203,11 @@ impl World {
                 }
                 let id = scene.id;
                 let index = index.unwrap_or(self.scenes.len()).min(self.scenes.len());
-                self.scenes.shift_insert(index, id, *scene);
+                let mut scene = *scene;
+                if let Some((start, end)) = self.id_block {
+                    scene.reserve(start, end);
+                }
+                self.scenes.shift_insert(index, id, scene);
                 Command::RemoveScene { id }
             }
             Command::RemoveScene { id } => {
@@ -268,6 +272,9 @@ impl World {
                 let target = self.scenes.get_mut(&scene).ok_or(EditError::UnknownScene)?;
                 let id = node.id;
                 target.next_node = target.next_node.max(id.0.saturating_add(1));
+                if let Some(block) = &mut target.block {
+                    block.used(id.0);
+                }
                 match target.nodes.insert(id, *node) {
                     Some(old) => Command::PutNode {
                         scene,
@@ -438,6 +445,17 @@ impl History {
     pub fn end_merge(&mut self) {
         if let Some(entry) = self.undo.last_mut() {
             entry.merge_key = None;
+        }
+    }
+
+    /// Drops undo and redo steps for which `stale` holds, for example because
+    /// someone else has changed what they would restore.
+    pub fn forget(&mut self, stale: impl Fn(&Command) -> bool) {
+        let top = self.undo.last().is_some_and(|e| stale(&e.inverse));
+        self.undo.retain(|e| !stale(&e.inverse));
+        self.redo.retain(|e| !stale(&e.inverse));
+        if top {
+            self.end_merge();
         }
     }
 

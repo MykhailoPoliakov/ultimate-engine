@@ -292,6 +292,27 @@ pub struct Scene {
     #[serde(with = "node_list")]
     pub(crate) nodes: IndexMap<NodeId, Node>,
     pub(crate) next_node: u64,
+    /// Ids this copy of the project may hand out, see [`World::set_id_block`].
+    ///
+    /// [`World::set_id_block`]: crate::world::World::set_id_block
+    #[serde(skip)]
+    pub(crate) block: Option<IdBlock>,
+}
+
+/// A reserved range of node ids, so people working together never collide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IdBlock {
+    pub start: u64,
+    pub end: u64,
+    pub next: u64,
+}
+
+impl IdBlock {
+    pub fn used(&mut self, id: u64) {
+        if (self.start..self.end).contains(&id) {
+            self.next = self.next.max(id + 1);
+        }
+    }
 }
 
 /// Nodes are stored as a list so scene files stay readable and ordered.
@@ -329,6 +350,7 @@ impl Scene {
             environment: Environment::default(),
             nodes: IndexMap::new(),
             next_node: 1,
+            block: None,
         }
     }
 
@@ -342,7 +364,18 @@ impl Scene {
 
     /// The id the next new node should use.
     pub fn next_id(&self) -> NodeId {
-        NodeId(self.next_node)
+        NodeId(self.block.map_or(self.next_node, |b| b.next))
+    }
+
+    pub(crate) fn reserve(&mut self, start: u64, end: u64) {
+        let next = self
+            .nodes
+            .keys()
+            .map(|id| id.0)
+            .filter(|id| (start..end).contains(id))
+            .max()
+            .map_or(start, |id| id + 1);
+        self.block = Some(IdBlock { start, end, next });
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
