@@ -76,6 +76,12 @@ impl TeamSession {
         self.replica.as_ref().map_or(0, Replica::pending)
     }
 
+    /// Whether local work would be lost by quitting now.
+    pub fn unsent(&self, history_changes: u64) -> bool {
+        self.pending() > 0
+            || (self.joined() && self.status != Status::Online && history_changes != self.synced)
+    }
+
     pub fn joined(&self) -> bool {
         self.replica.is_some()
     }
@@ -133,15 +139,11 @@ impl Editor {
 
     /// Leaves the team. A host saves, stops serving and reopens the project.
     pub fn leave(&mut self) {
+        self.flush_team(Duration::from_secs(2));
         let Some(mut team) = self.team.take() else {
             return;
         };
-        let pending = team.pending();
         if let Some(server) = team.server.take() {
-            // Hand our last edits over before stopping.
-            if pending > 0 {
-                std::thread::sleep(Duration::from_millis(300));
-            }
             server.stop();
         }
         match team.hosted.take() {
@@ -150,7 +152,30 @@ impl Editor {
                 self.report(result);
                 self.info("stopped sharing");
             }
-            None => self.info("left the team; this is now your own unsaved copy"),
+            // Never joined: the project on screen is still the old one.
+            None if !team.joined() => {}
+            None => {
+                self.keep_copy(team.unsent(self.session.history.changes()));
+                self.info("left the team; this is now your own unsaved copy");
+            }
+        }
+    }
+
+    /// Sends what is still waiting and gives the server time to confirm it.
+    fn flush_team(&mut self, at_most: Duration) {
+        let deadline = Instant::now() + at_most;
+        loop {
+            let changes = self.session.history.changes();
+            let Some(team) = &mut self.team else { return };
+            if team.status != Status::Online || (team.pending() == 0 && team.synced == changes) {
+                return;
+            }
+            team.sent = team.sent.checked_sub(SEND_EVERY).unwrap_or(team.sent);
+            self.sync_team();
+            if Instant::now() > deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -184,11 +209,19 @@ impl Editor {
         let events = team.connection.poll();
         let mut again = None;
         let changed = self.session.history.changes() != team.synced;
-        if changed && let Some(replica) = &mut team.replica {
+        // While offline nothing is sent; reconnecting sends the difference.
+        if changed
+            && team.status == Status::Online
+            && let Some(replica) = &mut team.replica
+        {
             if team.sent.elapsed() >= SEND_EVERY {
                 if let Some(message) = replica.push(&self.session.world) {
                     team.connection.send(message);
                     team.sent = Instant::now();
+                    // Editing again after a lock expired: ask for it back.
+                    if !team.locks.iter().any(|l| l.owner == team.me) {
+                        team.selection = None;
+                    }
                 }
                 team.synced = self.session.history.changes();
             } else {
@@ -259,6 +292,8 @@ impl Editor {
                     None => {
                         let (replica, world) = Replica::new(ids, &project)?;
                         team.replica = Some(replica);
+                        // The old project file must never receive team data.
+                        self.release_project();
                         self.session = Session::new(world);
                         self.generation += 1;
                         self.selection.clear();
@@ -398,6 +433,48 @@ mod tests {
         host.leave();
         assert!(host.team.is_none() && host.path() == Some(path.as_path()));
         assert_eq!(host.scene().world_position(cube).y, 3.0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn joining_never_writes_over_the_project_that_was_open() {
+        let dir = std::env::temp_dir().join(format!("ue-join-{}", SceneId::new()));
+        let shared = dir.join("shared.ult");
+        let mine = dir.join("mine.ult");
+        ultimate_engine_core::Project::new(&shared)
+            .save(&World::new("shared"), false)
+            .unwrap();
+        let server = Server::start(
+            &shared,
+            "127.0.0.1:0".parse().unwrap(),
+            Some("join-test-key".into()),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let mut editor = Editor::new(World::new("mine"));
+        editor.run("box keep_me");
+        editor.save_as(mine.clone(), false).unwrap();
+
+        // A refused join leaves everything as it was.
+        editor.join(&server.url(), "anna", "wrong key", || {});
+        until(&mut [&mut editor], |e| e[0].team.is_none());
+        assert_eq!(editor.path(), Some(mine.as_path()));
+
+        editor.join(&server.url(), "anna", "join-test-key", || {});
+        until(&mut [&mut editor], |e| {
+            e[0].team.as_ref().is_some_and(TeamSession::joined)
+        });
+        assert!(editor.path().is_none());
+        editor.run("sphere theirs");
+        editor.leave();
+        assert!(!editor.save(false).unwrap(), "a copy has no file yet");
+        let (_, kept) = ultimate_engine_core::Project::open(&mine).unwrap();
+        let scene = kept.scene(kept.default_scene().unwrap()).unwrap();
+        assert!(scene.find("keep_me").is_some() && scene.find("theirs").is_none());
+        server.stop();
+        let (_, team) = ultimate_engine_core::Project::open(&shared).unwrap();
+        let scene = team.scene(team.default_scene().unwrap()).unwrap();
+        assert!(scene.find("theirs").is_some(), "the last edit was sent");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

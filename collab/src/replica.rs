@@ -153,7 +153,7 @@ impl Replica {
         }
         self.base = base;
         self.shadow = self.base.clone();
-        self.pending.clear();
+        let unconfirmed = std::mem::take(&mut self.pending);
         let mut update = Update {
             changed: true,
             ..Update::default()
@@ -162,8 +162,17 @@ impl Replica {
             if change.done_in(&self.shadow) {
                 continue;
             }
+            // The server may hold an earlier step of our own unconfirmed edits.
+            let ours = || {
+                unconfirmed
+                    .iter()
+                    .flat_map(|(_, changes)| changes)
+                    .any(|c| c.key() == change.key() && c.done_in(&self.shadow))
+            };
             // Applied one by one so that one conflict costs only that change.
-            if change.applies_to(&self.shadow) && self.shadow.apply(change.command()).is_ok() {
+            if (change.applies_to(&self.shadow) || ours())
+                && self.shadow.apply(change.command()).is_ok()
+            {
                 update.send.push(self.queue(vec![change]));
             } else {
                 update

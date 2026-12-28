@@ -355,15 +355,39 @@ impl Bottom {
         };
         let mut save = false;
         let mut close = false;
+        let stored = editor.world().source(&code.path);
+        // A teammate or another tool may change the file while it is open.
+        if stored.is_some_and(|s| s != code.saved) && code.text == code.saved {
+            code.saved = stored.unwrap_or_default().to_owned();
+            code.text = code.saved.clone();
+        }
+        let conflict = stored.is_some_and(|s| s != code.saved);
+        let mut reload = false;
         ui.horizontal(|ui| {
             ui.strong(&code.path);
             let changed = code.text != code.saved;
-            save = ui
-                .add_enabled(changed, egui::Button::new("Save to project"))
-                .clicked();
+            let label = if conflict {
+                "Overwrite their version"
+            } else {
+                "Save to project"
+            };
+            save = ui.add_enabled(changed, egui::Button::new(label)).clicked();
             close = ui.button("Close").clicked();
-            ui.weak(format!("use it with script=@{}", code.path));
+            if conflict {
+                ui.colored_label(Color32::from_rgb(240, 170, 80), "changed by someone else");
+                reload = ui.button("Load theirs").clicked();
+            } else {
+                ui.weak(format!("use it with script=@{}", code.path));
+            }
         });
+        if reload {
+            code.saved = editor
+                .world()
+                .source(&code.path)
+                .unwrap_or_default()
+                .to_owned();
+            code.text = code.saved.clone();
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {

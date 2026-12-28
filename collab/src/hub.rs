@@ -19,6 +19,9 @@ use crate::team::Team;
 pub const LOCK_IDLE: Duration = Duration::from_secs(180);
 /// A connection that stays silent this long is gone.
 pub const SILENCE: Duration = Duration::from_secs(30);
+/// Members ping every 5 s; one this quiet may be replaced by a new connection
+/// under the same name.
+const GHOST: Duration = Duration::from_secs(12);
 pub const MAX_MEMBERS: usize = 64;
 const MAX_SELECTION: usize = 1000;
 const COLORS: [[u8; 3]; 8] = [
@@ -214,7 +217,25 @@ impl Hub {
                 let Some(role) = self.team.authenticate(&client.peer.name, nonce, &proof) else {
                     return self.deny(id, "wrong name or key");
                 };
-                self.join(id, role)
+                let wanted = client.peer.name.clone();
+                // A member reconnecting must not be locked out by their own
+                // half dead connection.
+                let ghosts: Vec<u32> = self
+                    .clients
+                    .iter()
+                    .filter(|&(&other, c)| {
+                        other != id
+                            && c.peer.name == wanted
+                            && now.saturating_duration_since(c.heard) > GHOST
+                    })
+                    .map(|(&other, _)| other)
+                    .collect();
+                let mut out: Vec<Outgoing> = ghosts
+                    .into_iter()
+                    .flat_map(|g| self.deny(g, "replaced by a newer connection"))
+                    .collect();
+                out.extend(self.join(id, role));
+                out
             }
             ClientMessage::Ping => reply(ServerMessage::Pong),
             _ if !member => self.deny(id, "sign in first"),
@@ -420,6 +441,9 @@ impl Hub {
         mut change: Change,
         state: &mut Applying,
     ) -> Result<(), String> {
+        if !change.is_consistent() {
+            return Err("malformed edit".into());
+        }
         // Cleaning up a resource someone else still uses is not an error.
         match change {
             Change::Asset {
@@ -659,11 +683,15 @@ mod tests {
         fn join(&mut self, id: u32, name: &str, key: &str) -> World {
             let proof = proof(key, &self.hello(id, name));
             let out = self.send(id, ClientMessage::Auth { proof });
-            let ServerMessage::Welcome { project, ids, .. } = &out[0].message else {
+            let welcome = out.iter().find_map(|o| match &o.message {
+                ServerMessage::Welcome { project, ids, .. } => Some((project, *ids)),
+                _ => None,
+            });
+            let Some((project, ids)) = welcome else {
                 panic!("{out:?}");
             };
             let mut copy = world(project).unwrap();
-            copy.set_id_block(*ids, ID_BLOCK);
+            copy.set_id_block(ids, ID_BLOCK);
             copy
         }
 
@@ -807,6 +835,45 @@ mod tests {
         .unwrap();
         assert!(rejection(t.edit(1, &anna, &gone)).contains("lamp"));
         assert_eq!(t.hub.world().scene(t.scene).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn edits_cannot_be_disguised_and_ghosts_are_replaced() {
+        let mut t = Table::new();
+        let anna = t.join(1, "anna", "owner");
+        let bob = t.join(2, "bob", "owner");
+        t.send(
+            1,
+            ClientMessage::Select {
+                scene: t.scene,
+                nodes: vec![NodeId(1)],
+            },
+        );
+        // Claim to change the unlocked new node 7 but carry the locked house.
+        let mut house = t.node(&bob, 1);
+        house.transform = Transform::from_position(Vec3::Y);
+        let sneaky = Change::Node {
+            scene: t.scene,
+            id: NodeId(7),
+            before: None,
+            after: Some(Box::new(house)),
+        };
+        let out = t.send(
+            2,
+            ClientMessage::Edit {
+                id: 1,
+                changes: vec![sneaky],
+            },
+        );
+        assert!(rejection(out.into_iter().next().unwrap().message).contains("malformed"));
+
+        // Anna's network drops silently; she comes back and can edit at once.
+        t.now += GHOST + Duration::from_secs(1);
+        t.join(3, "anna", "owner");
+        assert!(t.hub.locks().is_empty());
+        assert_eq!(t.hub.peers().len(), 2);
+        let moved = t.moved(&anna, 1, 4.0);
+        accepted(t.edit(3, &anna, &moved));
     }
 
     #[test]

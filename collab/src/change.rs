@@ -107,6 +107,40 @@ fn same<T>(a: Option<&T>, b: Option<&T>, eq: impl Fn(&T, &T) -> bool) -> bool {
 }
 
 impl Change {
+    /// Whether the content is about the thing the change names. Anything else
+    /// could slip past conflict checks and locks.
+    pub fn is_consistent(&self) -> bool {
+        match self {
+            Change::Asset {
+                id, before, after, ..
+            } => [before, after]
+                .iter()
+                .all(|v| v.as_ref().is_none_or(|a| a.id == *id)),
+            Change::Material {
+                id, before, after, ..
+            } => [before, after]
+                .iter()
+                .all(|v| v.as_ref().is_none_or(|m| m.id == *id)),
+            Change::Scene {
+                id, before, after, ..
+            } => {
+                [before, after]
+                    .iter()
+                    .all(|v| v.as_ref().is_none_or(|s| s.id == *id))
+                    && (before.is_none() || after.is_none())
+            }
+            Change::Node {
+                id, before, after, ..
+            } => [before, after]
+                .iter()
+                .all(|v| v.as_ref().is_none_or(|n| n.id == *id)),
+            Change::Name { .. }
+            | Change::DefaultScene { .. }
+            | Change::Source { .. }
+            | Change::SceneInfo { .. } => true,
+        }
+    }
+
     pub fn key(&self) -> Key {
         match self {
             Change::Name { .. } => Key::Name,

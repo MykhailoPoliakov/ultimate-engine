@@ -261,12 +261,21 @@ impl Editor {
         self.project = None;
     }
 
+    /// Treats the world as an unsaved copy, asking before quit if `unsaved`.
+    pub fn keep_copy(&mut self, unsaved: bool) {
+        self.saved_changes = if unsaved {
+            u64::MAX
+        } else {
+            self.session.history.changes()
+        };
+    }
+
     /// Whether quitting now would lose work.
     pub fn dirty(&self) -> bool {
         match &self.team {
             // The server saves; only unconfirmed edits could be lost.
-            Some(team) => team.pending() > 0,
-            None => self.session.history.changes() != self.saved_changes,
+            Some(team) if team.joined() => team.unsent(self.session.history.changes()),
+            _ => self.session.history.changes() != self.saved_changes,
         }
     }
 

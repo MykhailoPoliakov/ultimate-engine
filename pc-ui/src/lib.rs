@@ -692,10 +692,14 @@ impl EditorApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.editor.dirty()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm = Some(Action::Quit);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.editor.dirty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm = Some(Action::Quit);
+            } else {
+                // A host saves and stops serving before the window goes.
+                self.editor.leave();
+            }
         }
         if let Some(action) = self.confirm.clone() {
             egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {

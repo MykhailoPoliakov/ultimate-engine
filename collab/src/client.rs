@@ -170,13 +170,20 @@ impl Worker {
             Some((_, p)) if p.parse::<u16>().is_ok() => host.to_owned(),
             _ => format!("{host}:443"),
         };
-        let address = host
+        let addresses = host
             .to_socket_addrs()
-            .map_err(|e| lost(format!("{host}: {e}")))?
-            .next()
-            .ok_or_else(|| lost(format!("{host}: no address")))?;
-        let stream = TcpStream::connect_timeout(&address, CONNECT)
-            .map_err(|e| lost(format!("cannot reach {host}: {e}")))?;
+            .map_err(|e| lost(format!("{host}: {e}")))?;
+        // A name can resolve to several addresses; `localhost` often starts
+        // with IPv6 while the server listens on IPv4.
+        let mut stream = Err(lost(format!("{host}: no address")));
+        for address in addresses {
+            stream = TcpStream::connect_timeout(&address, CONNECT)
+                .map_err(|e| lost(format!("cannot reach {host}: {e}")));
+            if stream.is_ok() {
+                break;
+            }
+        }
+        let stream = stream?;
         stream.set_read_timeout(Some(CONNECT)).map_err(lost)?;
         stream.set_write_timeout(Some(CONNECT)).map_err(lost)?;
         stream.set_nodelay(true).map_err(lost)?;
