@@ -4,6 +4,7 @@
 
 ```
 engine-core        math, geometry, scenes, commands, storage   (no engine deps)
+  collab           team server, protocol, client sync          (no GPU)
   render           wgpu drawing and headless capture
   runtime          physics, behaviors, Lua
     script         scene language: the shared front door
@@ -53,6 +54,17 @@ agree. The editor shows a posed copy of the scene and never writes it back.
 **Runtime works on a copy.** Play mode and `sim` clone the world, so playing
 never changes the project.
 
+**Team sync sends per-entity changes, not operations.** A change records the
+value it started from (`collab::change`). The server applies it only if that
+value is still current, so nobody's work is overwritten, and clients converge
+because the server's order wins. Changes are found by diffing the local world
+against the last known one, so every editing path (gizmos, scripts, undo, AI)
+syncs without special code. The cost is a diff per edit, linear in scene size.
+
+**Optimistic local copy.** A member's edits show immediately; a refusal undoes
+them. Locks on selected objects make refusals rare. Node ids come from a block
+per member, so concurrent creation never collides.
+
 ## Security notes
 
 - Project loading validates every resource through the same commands as editing;
@@ -61,3 +73,7 @@ never changes the project.
 - API keys come from the environment or a password field, are never saved, and
   are not sent over plain http to remote hosts.
 - Lua has no io, os, package or load; geometry and script loops are bounded.
+- The team server signs members in with a nonce and HMAC-SHA256, so keys are
+  not sent; it validates every edit like a local one, checks roles and locks,
+  and limits connections and message size. Traffic is not encrypted without a
+  TLS proxy.

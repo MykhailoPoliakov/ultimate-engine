@@ -49,8 +49,8 @@ The first build also compiles Lua from source, which needs a C compiler
   Everything, including AI changes, is undoable.
 - **Panels:** scene hierarchy (drag to reparent) with shared objects, materials
   and code; inspector with shape parameters, modifiers, materials, physics and
-  behaviors; bottom panel with a command console, timeline, AI, code editor and
-  help.
+  behaviors; bottom panel with a command console, timeline, AI, team, code
+  editor and help.
 - **Add menu:** primitives, curves, sculpt blobs, lights, cameras and ready made
   models (table, chair, house, tree, car, ...).
 - **Files:** `File > Import model` and `Export scene` for glTF and OBJ;
@@ -140,6 +140,47 @@ asked.
 
 Textures, skinning and glTF animation import are not supported yet.
 
+## Working together
+
+Several people (and AI agents) can edit one project at the same time.
+
+**In the editor:** open the **Team** tab and press **Share**, then **Copy
+invite** and send it to your teammates. They paste it into **Join** (or start
+`ultimate-engine-pc-ui "ws://host:7878#key"`). Windows asks once to let the app
+accept network connections.
+
+**Without the editor**, on any machine, no GPU needed:
+
+```sh
+ult serve game.ult                      # or: cargo install --path collab, then ult-server game.ult
+ult user game.ult add anna              # a personal key; --view for read only
+ult user game.ult remove anna
+ult do ws://host summary --key KEY      # also run, render, sim, export, import, play, ask
+ult mcp ws://host --key KEY             # an AI agent joins the team
+```
+
+`UE_TEAM_KEY` and `UE_TEAM_NAME` replace `--key` and `--as`.
+
+What happens while you work:
+
+- The server holds the project. Edits show for you at once and reach others live.
+- **Selecting an object locks it** (with everything inside it). Teammates see
+  your coloured box and name, and cannot change it until you deselect, leave or
+  stay idle for 3 minutes.
+- An edit based on an outdated value is refused and undone on your screen,
+  never silently overwritten. **Undo takes back only your own work.**
+- The server saves continuously, keeps backups in `<project>.backups/`, and
+  merges changes other tools make to its project file.
+- If the network drops, keep working: the editor reconnects and sends your
+  changes, refusing only those that clash.
+
+**Security:** signing in never sends the key, but the connection itself is not
+encrypted. Use it on a trusted network or a VPN (such as Tailscale), or put a
+TLS proxy in front and connect with `wss://`. Keys live in
+`<project>.team.json` next to the project; do not share or commit that file.
+The owner key grants editing to anyone, so give others personal keys if you may
+need to remove them, and change the owner key with `--key` if it leaks.
+
 ## Projects
 
 A project is a folder or a single `.ult` file with the same contents:
@@ -164,6 +205,7 @@ scene's objects. Changes that would stop the project from loading are refused.
 | `ultimate-engine-render` | `render` | wgpu renderer (PBR, shadows, sky, grid), headless capture |
 | `ultimate-engine-runtime` | `runtime` | physics, behaviors, Lua, playtesting |
 | `ultimate-engine-script` | `script` | the scene language and generators |
+| `ultimate-engine-collab` | `collab` | team server (`ult-server`), protocol, locks, client sync |
 | `ultimate-engine-ai` | `ai-api` | MCP server, assistant, LLM provider, previews (optional layer) |
 | `ultimate-engine-player` | `player` | standalone game player |
 | `ultimate-engine-cli` | `cli` | the `ult` tool |

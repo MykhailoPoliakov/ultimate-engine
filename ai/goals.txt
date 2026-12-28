@@ -1,7 +1,7 @@
 Direction: ../vision.txt. Build tested slices; core never depends on UI,
 renderer, AI or backend. Design notes: architecture.md. History: changes.txt.
 
-STATUS BY VISION PHASE (2026-12-25)
+STATUS BY VISION PHASE (2026-12-28)
 
 1 Foundation      mostly done: workspace, math, window/input, renderer, scene
                   graph, serialization. Components are plain node fields, not
@@ -13,24 +13,31 @@ STATUS BY VISION PHASE (2026-12-25)
                   materials, glTF/OBJ import and export. Missing: textures,
                   UVs, polygon edit mode.
 4 Runtime         done: physics (Rapier), behaviors, input, Lua, player.
-                  Missing: audio, packaging command, networking.
+                  Missing: audio, packaging command, game networking.
 5 Animation       started: keyframes on node transforms, timeline with
                   auto-key, `key` statement, glTF export. Missing: skeletons,
                   skinning, curve editor, animation import.
+6 Backend         first version done: team server (also standalone, no GPU),
+                  WebSocket, personal keys with edit/view roles, object locks,
+                  conflict checks, autosave, merge of outside changes,
+                  backups, reconnect; editor, CLI and AI agents as members.
+                  Missing: accounts database, per-project permissions, many
+                  projects per server, project file API, version history and
+                  restore, TLS built in, chat.
 8 AI              first version done: scene language, queries, previews,
                   MCP server, provider-neutral assistant, headless playtest.
                   Missing: image-to-3D, specialised 3D model providers,
                   permission levels.
-Other phases      not started: backend and collaboration (6), render farm (7),
-                  mobile, path tracing and relativistic rendering (9).
+Other phases      not started: render farm (7), mobile, path tracing and
+                  relativistic rendering (9).
 
 NEXT GOALS, in order
 1. Image textures and simple UV unwrapping; texture paths in materials.
 2. Polygon edit mode (select vertices/edges/faces, extrude, bevel, loop cut).
 3. Audio and sound behaviors; `ult build` to package a game.
 4. Skeletons and skinning; glTF animation import; a curve editor.
-5. Backend: a server that accepts the same serialisable Commands over
-   WebSocket, with object locks. Commands and UUIDs were designed for this.
+5. Backend: version history with restore, several projects per server,
+   asset file transfer (needed once textures exist), built in TLS.
 6. Frustum culling and render statistics once scenes get large.
 
 KNOWN LIMITS
@@ -42,3 +49,7 @@ KNOWN LIMITS
 - The editor checks for outside changes once a second.
 - The built in assistant has only been tested against a local mock server,
   not a real model.
+- Team work is tested on one computer (localhost), not yet across a real
+  network or through `wss://`.
+- Team sync covers what the project holds (scenes, objects, materials, code),
+  not other files kept in the project folder.

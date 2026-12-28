@@ -1,3 +1,25 @@
+2026-12-28 - Team work (multiplayer editing)
+
+- New `collab` crate: authoritative server (`ult serve`, `ult-server`, no GPU),
+  WebSocket protocol, challenge sign in, owner and personal keys with
+  edit/view roles, object locks, compare-and-swap conflict checks, autosave,
+  merging of outside file changes, periodic backups, client reconnect that
+  keeps offline work.
+- Each member gets a block of node ids, so new objects never collide.
+- Editor: Team tab (share, join, invite link), teammates' selections and names
+  in the viewport, lock badges, locked inspector and gizmo, undo that only
+  takes back your own work.
+- `ult do/run/render/... ws://host` and `ult mcp ws://host` (AI agents as
+  members).
+
+Verification: unit tests for the server logic, tests with real servers and
+clients over localhost, an editor-hosts-editor test; `ult serve`, `ult-server`,
+`ult do` and an MCP agent run by hand; two editors in one team rendered
+offscreen and inspected. Not verified: two physical computers, `wss://`, and
+clicking Share/Join by hand in a window.
+
+----
+
 2026-12-25 - Interchange and animation
 
 - glTF 2.0 (.glb) and OBJ import/export: `ult import`, `ult export`, File menu.
