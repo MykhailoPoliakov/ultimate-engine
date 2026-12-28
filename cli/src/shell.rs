@@ -297,7 +297,7 @@ impl Shell {
                 crate::engine::run_script(
                     &self.root.to_string_lossy(),
                     &crate::engine::statement(&words),
-                    None,
+                    &crate::engine::Options::default(),
                 )?
             }
             "pwd" => format!("/{}", self.cwd.join("/")),

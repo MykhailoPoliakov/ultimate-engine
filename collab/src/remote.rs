@@ -1,10 +1,12 @@
 //! A member without a window: join, run some commands, send the result. Used
 //! by `ult` and by AI agents.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use ultimate_engine_core::World;
+use ultimate_engine_core::{History, World};
 
+use crate::change::{Key, touches};
 use crate::client::{Connection, Event};
 use crate::protocol::{ClientMessage, ServerMessage};
 use crate::replica::{Replica, Update};
@@ -14,6 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Remote {
     connection: Connection,
     replica: Replica,
+    stale: HashSet<Key>,
 }
 
 impl Remote {
@@ -29,6 +32,7 @@ impl Remote {
                         let remote = Self {
                             connection,
                             replica,
+                            stale: HashSet::new(),
                         };
                         return Ok((remote, world));
                     }
@@ -36,6 +40,10 @@ impl Remote {
                 Event::Lost(reason) | Event::Denied(reason) => return Err(reason),
             }
         }
+    }
+
+    pub fn url(&self) -> &str {
+        self.connection.url()
     }
 
     fn send(&self, messages: Vec<ClientMessage>) {
@@ -71,7 +79,16 @@ impl Remote {
             },
         };
         self.send(update.send);
+        self.stale.extend(update.touched);
         Ok(update.rejected)
+    }
+
+    /// Stops undo from reverting what others have done meanwhile.
+    pub fn forget_stale(&mut self, history: &mut History) {
+        if !self.stale.is_empty() {
+            let stale = std::mem::take(&mut self.stale);
+            history.forget(|command| touches(command, &stale));
+        }
     }
 
     /// Brings `world` up to date with what others have done.

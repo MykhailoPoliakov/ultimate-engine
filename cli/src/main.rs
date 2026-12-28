@@ -23,7 +23,13 @@ ult <command> ...
   import <project> <model.glb|obj>
   ask <project> <request>       let an AI model build it (see UE_AI_* variables)
   mcp [project]                 serve AI agents over the Model Context Protocol
-  help";
+  help
+
+team work (one project, many people; see README):
+  serve <project> [--port 7878] [--bind 0.0.0.0] [--key K]
+  user <project> add <name> [--view] | remove <name> | list
+  do|run|render|sim|export|import|ask|mcp also take ws://host instead of a
+  project, with --key K (or UE_TEAM_KEY) and --as name";
 
 fn repl(path: &Path) -> Result<(), String> {
     let mut shell = Shell::open(path)?;
@@ -73,6 +79,7 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     match command.as_str() {
         "help" | "-h" | "--help" => println!("{USAGE}\n\nshell commands:\n{}", shell::HELP),
+        "serve" | "user" => ultimate_engine_collab::server::run_command(args)?,
         "new" => println!("{}", ultimate_engine_cli::new_project(&path(0)?)?),
         "cd" | "shell" => repl(&path(0)?)?,
         "pack" | "unpack" => println!(
@@ -94,6 +101,11 @@ fn run(args: &[String]) -> Result<(), String> {
             let (project, rest) = rest
                 .split_first()
                 .ok_or_else(|| format!("unknown command '{command}'\n{USAGE}"))?;
+            if ultimate_engine_collab::is_url(project) {
+                return Err(format!(
+                    "'{command}' needs a local project; on a team server use `ult do {project} {command}`"
+                ));
+            }
             let mut words = vec![command.clone()];
             words.extend_from_slice(rest);
             let out = Shell::open(project)?.execute(&words)?;

@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
+use ultimate_engine_collab::Remote;
 use ultimate_engine_core::{Project, World};
 use ultimate_engine_render::RenderMode;
 use ultimate_engine_script::Session;
@@ -23,6 +24,8 @@ opened project are saved automatically.";
 pub struct Server {
     session: Session,
     project: Option<Project>,
+    /// Set while working on a team server instead of a local project.
+    team: Option<Box<Remote>>,
     /// Projects may only be opened and saved below this folder.
     root: PathBuf,
     preview: Preview,
@@ -82,9 +85,29 @@ impl Server {
         Self {
             session: Session::new(World::new("untitled")),
             project: None,
+            team: None,
             root: root.into(),
             preview: Preview::default(),
         }
+    }
+
+    /// Works on a team server's project: edits are shared live.
+    pub fn join(&mut self, address: &str, name: &str, key: &str) -> Result<(), String> {
+        let (remote, world) = Remote::join(address, name, key)?;
+        self.session = Session::new(world);
+        self.project = None;
+        self.team = Some(Box::new(remote));
+        Ok(())
+    }
+
+    /// Picks up what teammates did since the last call.
+    fn catch_up(&mut self) -> Result<(), String> {
+        if let Some(team) = &mut self.team {
+            team.refresh(&mut self.session.world)?;
+            team.forget_stale(&mut self.session.history);
+            self.session.refresh();
+        }
+        Ok(())
     }
 
     pub fn session(&self) -> &Session {
@@ -136,6 +159,12 @@ impl Server {
     }
 
     fn save(&mut self) -> Result<(), String> {
+        if let Some(team) = &mut self.team {
+            let result = team.commit(&mut self.session.world);
+            team.forget_stale(&mut self.session.history);
+            self.session.refresh();
+            return result;
+        }
         match &mut self.project {
             Some(project) => project
                 .save(&self.session.world, false)
@@ -145,6 +174,7 @@ impl Server {
     }
 
     fn call(&mut self, name: &str, arguments: &Value) -> Result<Vec<Value>, String> {
+        self.catch_up()?;
         let string = |key: &str| arguments.get(key).and_then(Value::as_str);
         match name {
             "run" => {
@@ -193,9 +223,16 @@ impl Server {
                 }
                 Ok(content)
             }
+            "open" if self.team.is_some() => {
+                Err("this session works on a team server; the project is already open".into())
+            }
             "open" => {
                 let path = self.inside(string("path").ok_or("open needs a path")?)?;
                 Ok(vec![text(self.open(path)?)])
+            }
+            "save" if self.team.is_some() => {
+                self.save()?;
+                Ok(vec![text("the team server saves automatically")])
             }
             "save" => {
                 match string("path") {

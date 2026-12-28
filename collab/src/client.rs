@@ -52,6 +52,20 @@ pub fn is_url(text: &str) -> bool {
     text.starts_with("ws://") || text.starts_with("wss://")
 }
 
+/// The name and key to join a team with: given values, else `UE_TEAM_NAME` /
+/// `UE_TEAM_KEY`, else the computer's user name.
+pub fn identity(name: Option<&str>, key: Option<&str>) -> Result<(String, String), String> {
+    let from = |value: Option<&str>, variables: &[&str]| {
+        value
+            .map(str::to_owned)
+            .or_else(|| variables.iter().find_map(|v| std::env::var(v).ok()))
+            .filter(|v| !v.trim().is_empty())
+    };
+    let name = from(name, &["UE_TEAM_NAME", "USERNAME", "USER"]).unwrap_or_else(|| "guest".into());
+    let key = from(key, &["UE_TEAM_KEY"]).ok_or("a team key is needed: --key or UE_TEAM_KEY")?;
+    Ok((name, key))
+}
+
 impl Connection {
     /// Connects in the background. `wake` runs after each event, e.g. to
     /// repaint a window.

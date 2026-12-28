@@ -16,7 +16,7 @@ pub mod server;
 pub mod team;
 
 pub use change::{Change, Key, diff};
-pub use client::{Connection, Event, is_url, normalize_url};
+pub use client::{Connection, Event, identity, is_url, normalize_url};
 pub use protocol::{ClientMessage, DEFAULT_PORT, Lock, Peer, Role, ServerMessage};
 pub use remote::Remote;
 pub use replica::{Replica, Update};

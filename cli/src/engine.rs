@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 
 use ultimate_engine_ai::mcp::Server;
 use ultimate_engine_ai::{OpenAiCompatible, Preview, Shot, ask};
+use ultimate_engine_collab::{Remote, identity, is_url};
 use ultimate_engine_core::Project;
 use ultimate_engine_core::interchange::{self, ModelFormat};
 use ultimate_engine_render::RenderMode;
 use ultimate_engine_script::Session;
 
 /// Options written as `--name value`; `-o` is short for `--out`.
+#[derive(Default)]
 pub struct Options {
     pub words: Vec<String>,
     named: Vec<(String, String)>,
@@ -46,10 +48,11 @@ impl Options {
     }
 
     fn check(&self, known: &[&str]) -> Result<(), String> {
+        // Every command can join a team instead of opening a file.
         match self
             .named
             .iter()
-            .find(|(n, _)| !known.contains(&n.as_str()))
+            .find(|(n, _)| !known.contains(&n.as_str()) && !["key", "as"].contains(&n.as_str()))
         {
             Some((name, _)) => Err(format!("unknown option --{name}")),
             None => Ok(()),
@@ -57,38 +60,55 @@ impl Options {
     }
 }
 
+/// Where the project being worked on lives.
+enum Home {
+    File(Project),
+    Team(Box<Remote>),
+}
+
 struct Opened {
-    project: Project,
+    home: Home,
     session: Session,
 }
 
-fn open(path: &str, scene: Option<&str>) -> Result<Opened, String> {
-    let (project, world) = Project::open(path).map_err(|e| e.to_string())?;
+/// Opens a project file or folder, or joins the team server at a `ws://` URL.
+fn open(path: &str, options: &Options) -> Result<Opened, String> {
+    let (home, world) = if is_url(path) {
+        let (name, key) = identity(options.get("as"), options.get("key"))?;
+        let (remote, world) = Remote::join(path, &name, &key)?;
+        (Home::Team(Box::new(remote)), world)
+    } else {
+        let (project, world) = Project::open(path).map_err(|e| e.to_string())?;
+        (Home::File(project), world)
+    };
     let mut session = Session::new(world);
-    if let Some(name) = scene {
+    if let Some(name) = options.get("scene") {
         session.scene = session
             .world
             .scene_named(name)
             .ok_or_else(|| format!("no scene '{name}'"))?
             .id;
     }
-    Ok(Opened { project, session })
+    Ok(Opened { home, session })
 }
 
 impl Opened {
     fn save_if_changed(&mut self) -> Result<(), String> {
-        if self.session.history.changes() > 0 {
-            self.project
-                .save(&self.session.world, false)
-                .map_err(|e| e.to_string())?;
+        if self.session.history.changes() == 0 {
+            return Ok(());
         }
-        Ok(())
+        match &mut self.home {
+            Home::File(project) => project
+                .save(&self.session.world, false)
+                .map_err(|e| e.to_string()),
+            Home::Team(remote) => remote.commit(&mut self.session.world),
+        }
     }
 }
 
 /// Runs a script on a project and saves the result.
-pub fn run_script(path: &str, script: &str, scene: Option<&str>) -> Result<String, String> {
-    let mut opened = open(path, scene)?;
+pub fn run_script(path: &str, script: &str, options: &Options) -> Result<String, String> {
+    let mut opened = open(path, options)?;
     let report = opened.session.run(script).map_err(|e| e.to_string())?;
     opened.save_if_changed()?;
     Ok(report.text())
@@ -121,7 +141,6 @@ pub fn command(command: &str, args: &[String]) -> Option<Result<String, String>>
 
 fn execute(command: &str, args: &[String]) -> Result<String, String> {
     let options = Options::parse(args)?;
-    let scene = options.get("scene");
     let word = |i: usize, what: &str| {
         options
             .words
@@ -142,7 +161,7 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
             } else {
                 std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?
             };
-            run_script(word(0, "project")?, &script, scene)
+            run_script(word(0, "project")?, &script, &options)
         }
         "do" | "sim" => {
             options.check(&["scene"])?;
@@ -151,11 +170,11 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
             if command == "sim" {
                 words.insert(0, "sim".into());
             }
-            run_script(path, &statement(&words), scene)
+            run_script(path, &statement(&words), &options)
         }
         "render" => {
             options.check(&["scene", "out", "from", "mode", "size", "target", "time"])?;
-            let opened = open(word(0, "project")?, scene)?;
+            let opened = open(word(0, "project")?, &options)?;
             let width: u32 = match options.get("size") {
                 Some(s) => s.parse().map_err(|_| "--size is a width in pixels")?,
                 None => 960,
@@ -181,7 +200,7 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
         }
         "export" => {
             options.check(&["scene"])?;
-            let opened = open(word(0, "project")?, scene)?;
+            let opened = open(word(0, "project")?, &options)?;
             let out = Path::new(word(1, "output file (.glb or .obj)")?);
             let format = ModelFormat::of(out).ok_or("export writes .glb or .obj")?;
             let session = &opened.session;
@@ -191,7 +210,7 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
         }
         "import" => {
             options.check(&["scene"])?;
-            let mut opened = open(word(0, "project")?, scene)?;
+            let mut opened = open(word(0, "project")?, &options)?;
             let file = Path::new(word(1, "model file (.glb or .obj)")?);
             let format = ModelFormat::of(file).ok_or("import reads .glb or .obj")?;
             let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -213,13 +232,13 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
         }
         "play" => {
             options.check(&["scene"])?;
-            let opened = open(word(0, "project")?, scene)?;
+            let opened = open(word(0, "project")?, &options)?;
             ultimate_engine_player::run(opened.session.world.clone(), opened.session.scene)?;
             Ok(String::new())
         }
         "ask" => {
             options.check(&["scene"])?;
-            let mut opened = open(word(0, "project")?, scene)?;
+            let mut opened = open(word(0, "project")?, &options)?;
             let request = options.words[1..].join(" ");
             if request.is_empty() {
                 return Err("ask: what should be built?".into());
@@ -237,8 +256,17 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
             };
             let mut server = Server::new(&root);
             if let Some(path) = options.words.first() {
-                // A project named on the command line may live anywhere.
-                server.open(root.join(Path::new(path)))?;
+                if is_url(path) {
+                    let (name, key) = identity(options.get("as"), options.get("key"))?;
+                    let name = match options.get("as") {
+                        Some(_) => name,
+                        None => format!("{name}'s AI"),
+                    };
+                    server.join(path, &name, &key)?;
+                } else {
+                    // A project named on the command line may live anywhere.
+                    server.open(root.join(Path::new(path)))?;
+                }
             }
             server
                 .serve(BufReader::new(std::io::stdin()), std::io::stdout().lock())

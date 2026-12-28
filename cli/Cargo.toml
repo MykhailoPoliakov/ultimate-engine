@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 serde_json.workspace = true
 ultimate-engine-ai.workspace = true
+ultimate-engine-collab.workspace = true
 ultimate-engine-core.workspace = true
 ultimate-engine-player.workspace = true
 ultimate-engine-render.workspace = true

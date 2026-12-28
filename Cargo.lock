@@ -3182,6 +3182,7 @@ dependencies = [
  "base64 0.22.1",
  "glam 0.33.12",
  "serde_json",
+ "ultimate-engine-collab",
  "ultimate-engine-core",
  "ultimate-engine-render",
  "ultimate-engine-script",
@@ -3194,6 +3195,7 @@ version = "0.2.0"
 dependencies = [
  "serde_json",
  "ultimate-engine-ai",
+ "ultimate-engine-collab",
  "ultimate-engine-core",
  "ultimate-engine-player",
  "ultimate-engine-render",
