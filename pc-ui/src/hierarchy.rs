@@ -250,7 +250,7 @@ impl Hierarchy {
                     editor.update_node(id, "visibility", |n| n.visible = !n.visible);
                 }
                 if let Some(peer) = editor.holder(id) {
-                    ui.label(RichText::new("🔒").color(team_panel::color(peer)).small())
+                    ui.label(RichText::new("🔒").color(team_panel::color(peer)))
                         .on_hover_text(format!("{} is editing this", peer.name));
                 }
             });

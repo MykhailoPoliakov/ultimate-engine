@@ -49,6 +49,12 @@ pub fn color(peer: &Peer) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// A coloured status dot; the default fonts lack a filled circle glyph.
+fn dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, color);
+}
+
 /// The names of the nodes a teammate has selected, briefly.
 fn selection_text(editor: &Editor, peer: &Peer) -> String {
     let Some(scene) = peer.scene.and_then(|s| editor.world().scene(s)) else {
@@ -149,7 +155,7 @@ impl TeamForm {
     fn session(ui: &mut egui::Ui, editor: &Editor, team: &TeamSession) -> Option<TeamRequest> {
         let mut request = None;
         ui.horizontal(|ui| {
-            let (dot, text) = match &team.status {
+            let (shade, text) = match &team.status {
                 Status::Connecting => (Color32::YELLOW, "connecting…".to_owned()),
                 Status::Online if team.hosting() => (
                     Color32::from_rgb(90, 200, 120),
@@ -164,7 +170,7 @@ impl TeamForm {
                     format!("reconnecting ({reason}); your work is kept"),
                 ),
             };
-            ui.colored_label(dot, "●");
+            dot(ui, shade);
             ui.label(text);
             if team.role == Role::View {
                 ui.weak("view only");
@@ -192,7 +198,7 @@ impl TeamForm {
         ui.separator();
         for peer in &team.peers {
             ui.horizontal(|ui| {
-                ui.colored_label(color(peer), "●");
+                dot(ui, color(peer));
                 let mut name = RichText::new(&peer.name);
                 if peer.id == team.me {
                     name = name.strong();
