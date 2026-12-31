@@ -66,7 +66,11 @@ impl Studio {
     }
 
     fn light(&mut self, light: Light, position: Vec3) {
-        self.node(NodeKind::Light(light), None, Transform::from_position(position));
+        self.node(
+            NodeKind::Light(light),
+            None,
+            Transform::from_position(position),
+        );
     }
 
     /// Mean linear radiance of every pixel, and the raw pixels.
@@ -78,7 +82,10 @@ impl Studio {
         size: u32,
         samples: u32,
     ) -> Vec<[f32; 3]> {
-        let scene = self.world.scene(self.world.default_scene().unwrap()).unwrap();
+        let scene = self
+            .world
+            .scene(self.world.default_scene().unwrap())
+            .unwrap();
         gpu.trace(
             &self.world,
             &[(scene, view)],

@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use ultimate_engine_collab::Remote;
 use ultimate_engine_core::{Project, World};
-use ultimate_engine_render::RenderMode;
+use ultimate_engine_render::{RenderMode, TraceSettings};
 use ultimate_engine_script::Session;
 
 use crate::preview::{Preview, Shot};
@@ -49,10 +49,11 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "from": { "enum": ["iso", "persp", "front", "back", "left", "right", "top", "camera"] },
-                    "mode": { "enum": ["shaded", "ids", "wire", "normals"], "description": "ids colours each object and names the colours" },
+                    "mode": { "enum": ["shaded", "path", "ids", "wire", "normals"], "description": "ids colours each object and names the colours; path is photorealistic (slower)" },
                     "target": { "type": "string", "description": "node or tag to frame" },
                     "size": { "type": "integer", "description": "width in pixels, default 512" },
-                    "time": { "type": "number", "description": "seconds into the animations" }
+                    "time": { "type": "number", "description": "seconds into the animations" },
+                    "samples": { "type": "integer", "description": "path mode quality, default 64" }
                 }
             }
         },
@@ -195,12 +196,18 @@ impl Server {
                     .and_then(Value::as_u64)
                     .unwrap_or(512)
                     .clamp(64, 1600) as u32;
+                let traced = string("mode") == Some("path");
                 let mode = match string("mode") {
+                    Some("path") | None => RenderMode::Shaded,
                     Some(m) => {
-                        RenderMode::parse(m).ok_or("mode is shaded, ids, wire or normals")?
+                        RenderMode::parse(m).ok_or("mode is shaded, path, ids, wire or normals")?
                     }
-                    None => RenderMode::Shaded,
                 };
+                let samples = arguments
+                    .get("samples")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(64)
+                    .clamp(1, 4096) as u32;
                 let shot = Shot {
                     from: string("from").unwrap_or("iso").to_owned(),
                     mode,
@@ -211,6 +218,7 @@ impl Server {
                         .get("time")
                         .and_then(Value::as_f64)
                         .map(|t| t as f32),
+                    trace: traced.then(|| (samples, TraceSettings::default())),
                 };
                 let (image, legend) = self.preview.capture(&self.session, &shot)?;
                 let mut content = vec![json!({

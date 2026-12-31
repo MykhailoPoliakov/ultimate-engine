@@ -10,4 +10,4 @@ pub mod preview;
 pub use assistant::{Conversation, Message, Provider, Role, Step, ask};
 #[cfg(feature = "http")]
 pub use openai::OpenAiCompatible;
-pub use preview::{Preview, Shot};
+pub use preview::{DEFAULT_SAMPLES, Preview, Sequence, Shot};

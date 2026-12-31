@@ -37,6 +37,57 @@ impl Image {
     }
 }
 
+/// An animated PNG that loops forever, at `fps` frames a second.
+pub fn animated_png(frames: &[Image], fps: u16) -> Result<Vec<u8>, String> {
+    let first = frames.first().ok_or("no frames")?;
+    let (width, height) = (first.width, first.height);
+    if frames
+        .iter()
+        .any(|f| (f.width, f.height) != (width, height))
+    {
+        return Err("frames differ in size".into());
+    }
+    let count = u32::try_from(frames.len()).map_err(|_| "too many frames")?;
+    let error = |e: png::EncodingError| e.to_string();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    encoder.set_animated(count, 0).map_err(error)?;
+    encoder.set_frame_delay(1, fps.max(1)).map_err(error)?;
+    let mut writer = encoder.write_header().map_err(error)?;
+    for frame in frames {
+        writer.write_image_data(&frame.rgba).map_err(error)?;
+    }
+    writer.finish().map_err(error)?;
+    Ok(bytes)
+}
+
+/// A Radiance `.hdr` file keeping the full brightness range.
+pub fn hdr_file(width: u32, height: u32, pixels: &[[f32; 3]]) -> Vec<u8> {
+    let mut bytes =
+        format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n").into_bytes();
+    for &[r, g, b] in pixels {
+        let v = r.max(g).max(b);
+        if v.is_nan() || v <= 1e-32 {
+            bytes.extend_from_slice(&[0; 4]);
+            continue;
+        }
+        // v = m * 2^e with m in [0.5, 1).
+        let e = v.log2().floor() as i32 + 1;
+        let scale = 256.0 / 2f32.powi(e);
+        let channel = |c: f32| (c.max(0.0) * scale).min(255.0) as u8;
+        bytes.extend_from_slice(&[
+            channel(r),
+            channel(g),
+            channel(b),
+            (e + 128).clamp(0, 255) as u8,
+        ]);
+    }
+    bytes
+}
+
 /// An offscreen GPU context with its own renderer and mesh cache.
 pub struct Headless {
     device: wgpu::Device,
@@ -56,16 +107,15 @@ impl Headless {
         .map_err(|e| format!("no GPU adapter: {e}"))?;
         // Path tracing large scenes needs larger buffers than the defaults.
         let limits = adapter.limits();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_limits: wgpu::Limits {
-                    max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
-                    max_buffer_size: limits.max_buffer_size,
-                    ..wgpu::Limits::default()
-                },
-                ..Default::default()
-            }))
-            .map_err(|e| format!("cannot open GPU: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+                max_buffer_size: limits.max_buffer_size,
+                ..wgpu::Limits::default()
+            },
+            ..Default::default()
+        }))
+        .map_err(|e| format!("cannot open GPU: {e}"))?;
         let renderer = Renderer::new(&device);
         Ok(Self {
             device,
@@ -212,7 +262,9 @@ impl Headless {
         let data = self.map(&staging)?;
         let floats: &[f32] = bytemuck::cast_slice(&data);
         Ok(floats
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| [c[0], c[1], c[2]])
             .collect())
     }

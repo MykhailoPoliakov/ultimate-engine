@@ -4,11 +4,11 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use ultimate_engine_ai::mcp::Server;
-use ultimate_engine_ai::{OpenAiCompatible, Preview, Shot, ask};
+use ultimate_engine_ai::{DEFAULT_SAMPLES, OpenAiCompatible, Preview, Sequence, Shot, ask};
 use ultimate_engine_collab::{Remote, identity, is_url};
 use ultimate_engine_core::Project;
 use ultimate_engine_core::interchange::{self, ModelFormat};
-use ultimate_engine_render::RenderMode;
+use ultimate_engine_render::{RenderMode, Tonemap, TraceSettings, View, animated_png, hdr_file};
 use ultimate_engine_script::Session;
 
 /// Options written as `--name value`; `-o` is short for `--out`.
@@ -114,6 +114,139 @@ pub fn run_script(path: &str, script: &str, options: &Options) -> Result<String,
     Ok(report.text())
 }
 
+fn number<T: std::str::FromStr>(options: &Options, name: &str, default: T) -> Result<T, String> {
+    options.get(name).map_or(Ok(default), |v| {
+        v.parse()
+            .map_err(|_| format!("--{name} needs a number, not '{v}'"))
+    })
+}
+
+fn switch(options: &Options, name: &str, default: bool) -> Result<bool, String> {
+    match options.get(name) {
+        None => Ok(default),
+        Some("on" | "yes" | "true" | "1") => Ok(true),
+        Some("off" | "no" | "false" | "0") => Ok(false),
+        Some(other) => Err(format!("--{name} is on or off, not '{other}'")),
+    }
+}
+
+/// `960` (4:3) or `1920x1080`.
+fn size(options: &Options) -> Result<(u32, u32), String> {
+    let text = options.get("size").unwrap_or("960");
+    let parse = |v: &str| {
+        v.parse::<u32>()
+            .map_err(|_| format!("--size is a width or WIDTHxHEIGHT, not '{text}'"))
+    };
+    match text.split_once('x') {
+        Some((w, h)) => Ok((parse(w)?, parse(h)?)),
+        None => parse(text).map(|w| (w, w * 3 / 4)),
+    }
+}
+
+/// Still pictures and animations, rasterised or path traced.
+fn render(session: &Session, options: &Options) -> Result<String, String> {
+    let mode_name = options.get("mode").unwrap_or("shaded");
+    let traced = matches!(mode_name, "path" | "traced" | "render");
+    let mode = if traced {
+        RenderMode::Shaded
+    } else {
+        RenderMode::parse(mode_name).ok_or("--mode is shaded, path, ids, wire or normals")?
+    };
+    let trace = if traced {
+        let defaults = TraceSettings::default();
+        let tonemap = options.get("tonemap").map_or(Ok(defaults.tonemap), |t| {
+            Tonemap::parse(t).ok_or("--tonemap is aces, agx or linear")
+        })?;
+        let settings = TraceSettings {
+            bounces: number(options, "bounces", defaults.bounces)?,
+            denoise: switch(options, "denoise", defaults.denoise)?,
+            exposure: number(options, "exposure", defaults.exposure)?,
+            tonemap,
+            bloom: number(options, "bloom", defaults.bloom)?,
+            clamp: number(options, "clamp", defaults.clamp)?,
+            caustics: switch(options, "caustics", defaults.caustics)?,
+            ..defaults
+        };
+        Some((number(options, "samples", DEFAULT_SAMPLES)?, settings))
+    } else {
+        None
+    };
+    let (width, height) = size(options)?;
+    // Traced pictures use the scene's own camera when there is one.
+    let has_camera = View::scene_camera(session.current_scene()).is_some();
+    let from = options.get("from").unwrap_or(if traced && has_camera {
+        "camera"
+    } else {
+        "iso"
+    });
+    let shot = Shot {
+        from: from.to_owned(),
+        mode,
+        target: options.get("target").map(str::to_owned),
+        width,
+        height,
+        time: options
+            .get("time")
+            .map(|_| number(options, "time", 0.0))
+            .transpose()?,
+        trace,
+    };
+    let out = options.get("out").unwrap_or("render.png");
+    let extension = Path::new(out)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let started = std::time::Instant::now();
+    let mut preview = Preview::default();
+    let frames: u32 = number(options, "frames", 1)?;
+    let detail = match shot.trace {
+        Some((samples, _)) => format!("{width}x{height}, {samples} samples"),
+        None => format!("{width}x{height}"),
+    };
+
+    let (bytes, legend) = if frames > 1 {
+        if !matches!(extension.as_deref(), Some("png" | "apng")) {
+            return Err("animations are written as animated .png files".into());
+        }
+        let sequence = Sequence {
+            frames: frames.min(10_000),
+            fps: number(options, "fps", 24)?,
+            orbit: number(options, "orbit", 0.0)?,
+            shutter: number(options, "blur", 0.0)?,
+        };
+        let images = preview.sequence(session, &shot, sequence, |done| {
+            eprint!("\rframe {done}/{}", sequence.frames);
+        })?;
+        eprintln!();
+        (animated_png(&images, sequence.fps)?, String::new())
+    } else {
+        for name in ["orbit", "blur", "fps"] {
+            if options.get(name).is_some() {
+                return Err(format!("--{name} needs --frames"));
+            }
+        }
+        let (image, legend) = preview.capture(session, &shot)?;
+        let bytes = match extension.as_deref() {
+            Some("hdr") if traced => hdr_file(width, height, &preview.hdr()?),
+            Some("hdr") => return Err(".hdr needs --mode path".into()),
+            _ => image.png()?,
+        };
+        (bytes, legend)
+    };
+    std::fs::write(out, bytes).map_err(|e| format!("{out}: {e}"))?;
+    let seconds = started.elapsed().as_secs_f32();
+    let frames = if frames > 1 {
+        format!("{frames} frames, ")
+    } else {
+        String::new()
+    };
+    Ok(
+        format!("wrote {out} ({frames}{detail}, {seconds:.1}s)\n{legend}")
+            .trim_end()
+            .to_owned(),
+    )
+}
+
 /// Joins words back into one statement, quoting those with spaces.
 pub fn statement(words: &[String]) -> String {
     words
@@ -173,30 +306,13 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
             run_script(path, &statement(&words), &options)
         }
         "render" => {
-            options.check(&["scene", "out", "from", "mode", "size", "target", "time"])?;
+            options.check(&[
+                "scene", "out", "from", "mode", "size", "target", "time", "samples", "bounces",
+                "denoise", "exposure", "tonemap", "bloom", "clamp", "caustics", "frames", "fps",
+                "orbit", "blur",
+            ])?;
             let opened = open(word(0, "project")?, &options)?;
-            let width: u32 = match options.get("size") {
-                Some(s) => s.parse().map_err(|_| "--size is a width in pixels")?,
-                None => 960,
-            };
-            let mode = options.get("mode").map_or(Ok(RenderMode::Shaded), |m| {
-                RenderMode::parse(m).ok_or("--mode is shaded, ids, wire or normals")
-            })?;
-            let shot = Shot {
-                from: options.get("from").unwrap_or("iso").to_owned(),
-                mode,
-                target: options.get("target").map(str::to_owned),
-                width,
-                height: width * 3 / 4,
-                time: options
-                    .get("time")
-                    .map(|t| t.parse().map_err(|_| "--time is in seconds"))
-                    .transpose()?,
-            };
-            let (image, legend) = Preview::default().capture(&opened.session, &shot)?;
-            let out = options.get("out").unwrap_or("render.png");
-            std::fs::write(out, image.png()?).map_err(|e| format!("{out}: {e}"))?;
-            Ok(format!("wrote {out}\n{legend}").trim_end().to_owned())
+            render(&opened.session, &options)
         }
         "export" => {
             options.check(&["scene"])?;

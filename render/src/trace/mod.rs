@@ -386,7 +386,9 @@ impl PathTracer {
         let flags = u32::from(settings.caustics)
             | u32::from(settings.next_event) << 1
             | u32::from(settings.uniform_sky.is_some()) << 2;
-        let horizon = settings.uniform_sky.unwrap_or_else(|| linear3(env.sky_horizon));
+        let horizon = settings
+            .uniform_sky
+            .unwrap_or_else(|| linear3(env.sky_horizon));
         Params {
             eye: vec(view.eye, view.aperture.max(0.0)),
             right: vec(right, focus),
@@ -488,12 +490,13 @@ impl PathTracer {
             })
         };
         let mut encoder = device.create_command_encoder(&Default::default());
-        let mut run = |pipeline: &wgpu::ComputePipeline, bind: wgpu::BindGroup, size: (u32, u32)| {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
-        };
+        let mut run =
+            |pipeline: &wgpu::ComputePipeline, bind: wgpu::BindGroup, size: (u32, u32)| {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            };
         let p = &self.pipelines;
         let full = image.size;
 
@@ -568,10 +571,7 @@ impl PathTracer {
                 (0, buffer(&params)),
                 (3, buffer(&image.hdr)),
                 (5, buffer(&image.glow[0])),
-                (
-                    6,
-                    wgpu::BindingResource::TextureView(&image.output_view),
-                ),
+                (6, wgpu::BindingResource::TextureView(&image.output_view)),
             ],
         );
         run(&p.resolve, bind, full);

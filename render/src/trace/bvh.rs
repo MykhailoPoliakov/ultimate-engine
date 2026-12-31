@@ -142,7 +142,7 @@ fn split(order: &mut [u32], items: &[Aabb], centres: &[Vec3], bounds: &Aabb) -> 
     }
     let Some((cost, axis, plane)) = best else {
         // All centres coincide.
-        return (count > LEAF).then(|| count / 2);
+        return (count > LEAF).then_some(count / 2);
     };
     // A split costs one extra node test.
     let parent = area(bounds);
@@ -206,7 +206,11 @@ mod tests {
             while let Some((i, depth)) = stack.pop() {
                 let node = nodes[i];
                 deepest = deepest.max(depth);
-                if !hit(origin, inverse, &Aabb::new(node.min.into(), node.max.into())) {
+                if !hit(
+                    origin,
+                    inverse,
+                    &Aabb::new(node.min.into(), node.max.into()),
+                ) {
                     continue;
                 }
                 if node.count == 0 {

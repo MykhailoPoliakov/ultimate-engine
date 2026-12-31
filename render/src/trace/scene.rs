@@ -137,7 +137,9 @@ fn pack_normal(n: Vec3) -> u32 {
 fn build_blas(mesh: &TriMesh) -> Blas {
     let corners: Vec<[usize; 3]> = mesh
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| [t[0] as usize, t[1] as usize, t[2] as usize])
         .collect();
     let boxes: Vec<Aabb> = corners
@@ -261,7 +263,9 @@ impl BlasCache {
             };
             let material = node.material.filter(|&m| world.material(m).is_some());
             let index = *material_index.entry(material).or_insert_with(|| {
-                let m = material.and_then(|m| world.material(m)).unwrap_or(&fallback);
+                let m = material
+                    .and_then(|m| world.material(m))
+                    .unwrap_or(&fallback);
                 materials.push(surface(m));
                 materials.len() as u32 - 1
             });
@@ -290,7 +294,12 @@ impl BlasCache {
                 let node_base = nodes.len() as u32;
                 let triangle_base = packed.triangles.len() as u32;
                 nodes.extend(blas.nodes.iter().map(|&n| Node {
-                    first: n.first + if n.count == 0 { node_base } else { triangle_base },
+                    first: n.first
+                        + if n.count == 0 {
+                            node_base
+                        } else {
+                            triangle_base
+                        },
                     ..n
                 }));
                 packed.triangles.extend_from_slice(&blas.triangles);

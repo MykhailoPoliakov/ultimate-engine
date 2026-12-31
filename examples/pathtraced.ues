@@ -1,0 +1,20 @@
+# Path tracing: glass, metals, clear coat, emissive lamps, soft shadows and blur.
+project "Path traced still life"
+env sky=#141a26 horizon=#3a3f4c ambient=0.3 fog=0.012
+plane floor size=18,18 color=#2c2e34 rough=0.25
+
+box board size=7,0.06,4 at=0,0.03,0 color=#d9d5cc rough=0.6 checker=0.5
+
+sphere crystal r=0.55 at=-0.3,0.61,0.9 mat=glass
+sphere mirror r=0.65 at=1.1,0.71,-0.1 mat=mirror
+sphere paint r=0.5 at=-1.55,0.56,0.1 mat=carpaint
+box jade size=0.55,0.55,0.55 bevel=0.08 at=2.25,0.33,0.9 rot=0,28,0 color=#3f9a6e rough=0.15 coat=1
+torus ring r=0.38 t=0.13 at=0.55,0.19,1.55 mat=gold
+lathe goblet profile=0,0|0.32,0|0.32,0.04|0.05,0.1|0.05,0.5|0.3,0.68|0.36,1.0|0.33,1.0|0.27,0.72|0,0.6 at=-2.3,0.06,0.95 mat=frosted
+cylinder copper r=0.3 h=1.3 at=2.45,0.71,-0.9 mat=copper
+sphere lamp r=0.14 at=-1.2,0.2,1.55 color=#ffa040 glow=9
+box bar size=0.08,1.6,0.08 at=0.2,0.86,-1.6 color=#60a0ff glow=6
+
+light sun dir=-0.45,-0.8,-0.55 power=1.6 size=4
+light warm type=point at=-3.5,3,1.5 color=#ffc890 power=5 size=0.4
+camera main at=0.4,2.1,5.2 look=0.1,0.5,0 fov=36 aperture=0.05 focus=4.4

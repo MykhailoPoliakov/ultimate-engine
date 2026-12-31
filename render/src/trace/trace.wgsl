@@ -421,15 +421,18 @@ struct Lobes {
     diffuse: vec3<f32>,
     compensation: vec3<f32>,
     weights: vec3<f32>, // coat, specular, diffuse sampling probabilities
+    coat_alpha: f32,
 };
 
 const COAT_ALPHA: f32 = 0.0009;
 
-fn lobes(s: Surface, wo: vec3<f32>) -> Lobes {
+// `blur` is the least roughness allowed this far along the path.
+fn lobes(s: Surface, wo: vec3<f32>, blur: f32) -> Lobes {
     let m = materials[s.material];
     var l: Lobes;
-    l.roughness = clamp(m.params.x, 0.0, 1.0);
+    l.roughness = max(clamp(m.params.x, 0.0, 1.0), sqrt(blur));
     l.alpha = max(l.roughness * l.roughness, MIN_ALPHA);
+    l.coat_alpha = max(COAT_ALPHA, blur);
     l.color = s.color;
     let ior = m.params.z;
     let f = (ior - 1.0) / (ior + 1.0);
@@ -467,10 +470,10 @@ fn evaluate(l: Lobes, wo: vec3<f32>, wi: vec3<f32>) -> vec4<f32> {
     var value = spec + diffuse;
     var pdf = l.weights.y * d / ((1.0 + lambda_o) * 4.0 * wo.z) + l.weights.z * wi.z * INV_PI;
     if l.coat > 0.0 {
-        let lc = lambda_ggx(wo, COAT_ALPHA);
-        let dc = d_ggx(h, COAT_ALPHA);
+        let lc = lambda_ggx(wo, l.coat_alpha);
+        let dc = d_ggx(h, l.coat_alpha);
         let fc = schlick(vec3<f32>(0.04), cos_h).x;
-        let gc = 1.0 / (1.0 + lc + lambda_ggx(wi, COAT_ALPHA));
+        let gc = 1.0 / (1.0 + lc + lambda_ggx(wi, l.coat_alpha));
         value = value * (1.0 - l.coat_reflect) + vec3<f32>(l.coat * fc * dc * gc / (4.0 * wo.z));
         pdf += l.weights.x * dc / ((1.0 + lc) * 4.0 * wo.z);
     }
@@ -487,7 +490,7 @@ fn sample_lobes(l: Lobes, wo: vec3<f32>) -> vec3<f32> {
     let r = rand();
     let u = rand2();
     if r < l.weights.x {
-        return reflect(-wo, sample_vndf(wo, COAT_ALPHA, u));
+        return reflect(-wo, sample_vndf(wo, l.coat_alpha, u));
     }
     if r < l.weights.x + l.weights.y {
         return reflect(-wo, sample_vndf(wo, l.alpha, u));
@@ -757,6 +760,15 @@ fn limit(c: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
+// The GGX alpha floor after scattering with this density: wide lobes (low pdf)
+// soften what follows, mirrors do not.
+fn soften(pdf: f32) -> f32 {
+    if flag(FLAG_CAUSTICS) {
+        return 0.0;
+    }
+    return sqrt(max(1.0 - pdf, 0.0)) * 0.3;
+}
+
 // Direct light at a surface point or in fog, weighted against BSDF sampling.
 fn direct(s: Surface, l: Lobes, frame: mat3x3<f32>, wo: vec3<f32>, opaque: f32) -> vec3<f32> {
     var total = vec3<f32>(0.0);
@@ -833,6 +845,18 @@ fn camera_ray(pixel: vec2<u32>, sample: u32) -> array<vec3<f32>, 2> {
     return array<vec3<f32>, 2>(origin, direction);
 }
 
+// Mirrors and clear glass have no look of their own: the denoiser is guided
+// by what is seen in them.
+fn shiny(material: Material) -> bool {
+    let transmission = material.params.y * (1.0 - material.base.w);
+    return material.params.x < 0.1 && (material.base.w > 0.5 || transmission > 0.5);
+}
+
+fn guide_albedo(s: Surface, material: Material) -> vec3<f32> {
+    let transmission = material.params.y * (1.0 - material.base.w);
+    return mix(s.color, vec3<f32>(1.0), transmission);
+}
+
 struct PathResult {
     radiance: vec3<f32>,
     albedo: vec3<f32>,
@@ -852,6 +876,9 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
     var scattered = false;    // any diffuse or glossy vertex so far
     var through_glass = false; // glass crossed since the last such vertex
     var absorb = vec3<f32>(0.0);
+    // Without caustics, sharp surfaces seen after a matte bounce are softened:
+    // the rare paths that would otherwise find a small light make bright dots.
+    var blur = 0.0;
     var have_albedo = false;
     var have_normal = false;
     let max_bounces = p.counts.w;
@@ -896,6 +923,22 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
 
         // Fog: the ray may scatter before reaching the surface.
         if p.fog_min.w > 0.0 {
+            // The denoiser's guides come from what is behind the fog: taken
+            // where each sample scatters, they would be as noisy as the image.
+            if camera {
+                have_normal = true;
+                have_albedo = true;
+                if hit.instance != NONE {
+                    let s = surface_at(hit, origin, direction);
+                    let material = materials[s.material];
+                    result.normal = s.normal;
+                    result.depth = hit.t;
+                    if !shiny(material) {
+                        let clear = fog_transmittance(origin, direction, hit.t);
+                        result.albedo = mix(vec3<f32>(1.0), guide_albedo(s, material), clear);
+                    }
+                }
+            }
             let span = fog_span(origin, direction, hit.t);
             let step = -log(1.0 - rand()) / p.fog_min.w;
             if span.x + step < span.y {
@@ -906,17 +949,13 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
                 }
                 let next = sample_phase(direction);
                 pdf = phase(dot(direction, next));
+                blur = max(blur, soften(pdf));
                 specular = false;
                 scattered = true;
                 through_glass = false;
                 vertex = x;
                 origin = x;
                 direction = next;
-                if !have_normal {
-                    result.depth = length(x - p.eye.xyz);
-                    have_normal = true;
-                    have_albedo = true;
-                }
                 continue;
             }
         }
@@ -961,9 +1000,8 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
         }
 
         let transmission = material.params.y * (1.0 - material.base.w);
-        let shiny = material.params.x < 0.1 && (material.base.w > 0.5 || transmission > 0.5);
-        if !have_albedo && !shiny {
-            result.albedo = mix(s.color, vec3<f32>(1.0), transmission);
+        if !have_albedo && !shiny(material) {
+            result.albedo = guide_albedo(s, material);
             have_albedo = true;
         }
         if bounce == max_bounces {
@@ -975,7 +1013,7 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
         let opaque = 1.0 - transmission;
         var l: Lobes;
         if opaque > 0.0 {
-            l = lobes(s, wo);
+            l = lobes(s, wo, blur);
             if flag(FLAG_NEE) {
                 radiance += limit(throughput * direct(s, l, frame, wo, opaque));
             }
@@ -984,7 +1022,7 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
         var wi: vec3<f32>;
         if rand() < transmission {
             // Rough glass: reflect or refract about a visible microfacet.
-            let alpha = max(material.params.x * material.params.x, MIN_ALPHA);
+            let alpha = max(max(material.params.x * material.params.x, MIN_ALPHA), blur);
             let eta = select(1.0 / material.params.z, material.params.z, s.front);
             let h = sample_vndf(wo, alpha, rand2());
             let fresnel = fresnel_dielectric(max(dot(wo, h), 0.0), eta);
@@ -1021,6 +1059,7 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
             }
             throughput *= f.rgb / f.w;
             pdf = f.w * opaque;
+            blur = max(blur, soften(f.w));
             vertex = s.position;
             specular = false;
             scattered = true;

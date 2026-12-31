@@ -7,7 +7,7 @@ mod headless;
 pub mod trace;
 
 pub use camera::{OrbitCamera, View};
-pub use headless::{Headless, Image};
+pub use headless::{Headless, Image, animated_png, hdr_file};
 pub use trace::{PathTracer, Tonemap, TraceSettings};
 
 use std::collections::{BTreeMap, HashMap};
