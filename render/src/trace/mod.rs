@@ -400,7 +400,8 @@ impl PathTracer {
             sun_irradiance: sun.map_or([0.0; 4], |s| rgb(s.irradiance, 1.0)),
             fog_min: vec(bounds.0, env.fog.max(0.0)),
             fog_max: vec(bounds.1, 0.35),
-            size: [size.0, size.1, settings.seed, 0],
+            // The last one is the number of light kinds; see `direct`.
+            size: [size.0, size.1, settings.seed, 3],
             counts: [
                 packed.lights.len() as u32,
                 packed.emitters.len() as u32,

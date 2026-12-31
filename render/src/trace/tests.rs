@@ -93,7 +93,7 @@ impl Studio {
             size,
             size,
             samples,
-            |_, _| {},
+            |_, _| true,
         )
         .unwrap();
         gpu.traced_hdr().unwrap()

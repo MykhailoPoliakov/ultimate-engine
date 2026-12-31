@@ -23,7 +23,7 @@ struct Params {
     sun_irradiance: vec4<f32>, // w: 1 if there is a sun
     fog_min: vec4<f32>,  // w: density
     fog_max: vec4<f32>,  // w: anisotropy
-    size: vec4<u32>,     // width, height, seed, ground brightness bits
+    size: vec4<u32>,     // width, height, seed, light kinds (3)
     counts: vec4<u32>,   // lights, emitters, instances, max bounces
     misc: vec4<f32>,     // clamp, emitter total weight, flags, unused
     lut: array<vec4<f32>, 128>,
@@ -701,18 +701,18 @@ fn sample_phase(forward: vec3<f32>) -> vec3<f32> {
 // How much light gets from x along a direction. Without caustics, glass lets
 // shadow rays straight through, tinted, so panes and bottles look right.
 fn visibility(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> vec3<f32> {
-    let fog = fog_transmittance(origin, direction, distance);
-    if flag(FLAG_CAUSTICS) {
-        let hit = intersect(origin, direction, distance, true);
-        return vec3<f32>(select(fog, 0.0, hit.instance != NONE));
-    }
+    // Caustics need true occlusion: then the first surface of any kind blocks.
+    let blocked_by_any = flag(FLAG_CAUSTICS);
     var x = origin;
     var left = distance;
-    var through = vec3<f32>(fog);
+    var through = vec3<f32>(fog_transmittance(origin, direction, distance));
     for (var i = 0u; i < 8u; i++) {
-        let hit = intersect(x, direction, left, false);
+        let hit = intersect(x, direction, left, blocked_by_any);
         if hit.instance == NONE {
             return through;
+        }
+        if blocked_by_any {
+            break;
         }
         let s = surface_at(hit, x, direction);
         let m = materials[s.material];
@@ -769,40 +769,12 @@ fn soften(pdf: f32) -> f32 {
     return sqrt(max(1.0 - pdf, 0.0)) * 0.3;
 }
 
-// Direct light at a surface point or in fog, weighted against BSDF sampling.
-fn direct(s: Surface, l: Lobes, frame: mat3x3<f32>, wo: vec3<f32>, opaque: f32) -> vec3<f32> {
+// Direct light at a surface point, or in fog, weighted against BSDF sampling.
+// `p.size.w` is 3; being a uniform stops shader compilers from unrolling the
+// loop and copying the ray traversal three times.
+fn direct(x: vec3<f32>, geometric: vec3<f32>, l: Lobes, frame: mat3x3<f32>, wo: vec3<f32>, opaque: f32, fog: bool) -> vec3<f32> {
     var total = vec3<f32>(0.0);
-    let x = offset_ray(s.position, s.geometric);
-    for (var k = 0u; k < 3u; k++) {
-        var light: LightSample;
-        if k == 0u {
-            light = sample_sun();
-        } else if k == 1u {
-            light = sample_point(x);
-        } else {
-            light = sample_emitter(x);
-        }
-        if all(light.radiance <= vec3<f32>(0.0)) || dot(light.direction, s.geometric) <= 0.0 {
-            continue;
-        }
-        let wi = light.direction * frame;
-        let f = evaluate(l, wo, wi);
-        if all(f.rgb <= vec3<f32>(0.0)) {
-            continue;
-        }
-        var w = 1.0;
-        if light.pdf > 0.0 {
-            w = power_heuristic(light.pdf, f.w * opaque);
-        }
-        let seen = visibility(x, light.direction, light.distance);
-        total += f.rgb * light.radiance * seen * w * opaque;
-    }
-    return total;
-}
-
-fn direct_fog(x: vec3<f32>, incoming: vec3<f32>) -> vec3<f32> {
-    var total = vec3<f32>(0.0);
-    for (var k = 0u; k < 3u; k++) {
+    for (var k = 0u; k < p.size.w; k++) {
         var light: LightSample;
         if k == 0u {
             light = sample_sun();
@@ -814,12 +786,28 @@ fn direct_fog(x: vec3<f32>, incoming: vec3<f32>) -> vec3<f32> {
         if all(light.radiance <= vec3<f32>(0.0)) {
             continue;
         }
-        let f = phase(dot(incoming, light.direction));
+        var value: vec3<f32>;
+        var pdf: f32;
+        if fog {
+            // `wo` is the direction the light arrives from, in world space.
+            pdf = phase(dot(wo, light.direction));
+            value = vec3<f32>(pdf);
+        } else {
+            if dot(light.direction, geometric) <= 0.0 {
+                continue;
+            }
+            let f = evaluate(l, wo, light.direction * frame);
+            value = f.rgb * opaque;
+            pdf = f.w * opaque;
+        }
+        if all(value <= vec3<f32>(0.0)) {
+            continue;
+        }
         var w = 1.0;
         if light.pdf > 0.0 {
-            w = power_heuristic(light.pdf, f);
+            w = power_heuristic(light.pdf, pdf);
         }
-        total += light.radiance * visibility(x, light.direction, light.distance) * (f * w);
+        total += value * light.radiance * visibility(x, light.direction, light.distance) * w;
     }
     return total;
 }
@@ -922,6 +910,8 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
         }
 
         // Fog: the ray may scatter before reaching the surface.
+        var in_fog = false;
+        var fog_point = vec3<f32>(0.0);
         if p.fog_min.w > 0.0 {
             // The denoiser's guides come from what is behind the fog: taken
             // where each sample scatters, they would be as noisy as the image.
@@ -942,81 +932,101 @@ fn trace_path(start: array<vec3<f32>, 2>) -> PathResult {
             let span = fog_span(origin, direction, hit.t);
             let step = -log(1.0 - rand()) / p.fog_min.w;
             if span.x + step < span.y {
-                let x = origin + direction * (span.x + step);
+                in_fog = true;
+                fog_point = origin + direction * (span.x + step);
                 throughput *= FOG_ALBEDO;
-                if flag(FLAG_NEE) && bounce < max_bounces {
-                    radiance += limit(throughput * direct_fog(x, direction));
-                }
-                let next = sample_phase(direction);
-                pdf = phase(dot(direction, next));
-                blur = max(blur, soften(pdf));
-                specular = false;
-                scattered = true;
-                through_glass = false;
-                vertex = x;
-                origin = x;
-                direction = next;
-                continue;
             }
         }
 
-        if hit.instance == NONE {
-            var light = sky(direction, camera);
-            if !camera && !counted && p.sun_irradiance.w > 0.5 && dot(direction, p.sun_direction.xyz) >= p.sun_direction.w {
-                let omega = 2.0 * PI * (1.0 - p.sun_direction.w);
+        var s: Surface;
+        var material: Material;
+        var frame: mat3x3<f32>;
+        var wo = direction; // in fog, the direction light arrives along
+        var l: Lobes;
+        var transmission = 0.0;
+        var opaque = 0.0;
+        if !in_fog {
+            if hit.instance == NONE {
+                var light = sky(direction, camera);
+                if !camera && !counted && p.sun_irradiance.w > 0.5 && dot(direction, p.sun_direction.xyz) >= p.sun_direction.w {
+                    let omega = 2.0 * PI * (1.0 - p.sun_direction.w);
+                    var w = 1.0;
+                    if !specular && flag(FLAG_NEE) {
+                        w = power_heuristic(pdf, 1.0 / omega);
+                    }
+                    light += p.sun_irradiance.rgb / omega * w;
+                }
+                let c = throughput * light;
+                radiance += select(limit(c), c, camera);
+                break;
+            }
+
+            s = surface_at(hit, origin, direction);
+            material = materials[s.material];
+            if !s.front && material.params.y > 0.0 {
+                // Light travelled inside the glass to get here.
+                throughput *= exp(-absorb * hit.t);
+            }
+            if !have_normal {
+                result.normal = s.normal;
+                result.depth = hit.t;
+                have_normal = true;
+            }
+
+            let emission = material.params.w;
+            if emission > 0.0 && !counted {
                 var w = 1.0;
                 if !specular && flag(FLAG_NEE) {
-                    w = power_heuristic(pdf, 1.0 / omega);
+                    let cos_light = abs(dot(s.geometric, direction));
+                    let light_pdf = emitter_density(s.material) * hit.t * hit.t / max(cos_light, 1e-6);
+                    w = power_heuristic(pdf, light_pdf);
                 }
-                light += p.sun_irradiance.rgb / omega * w;
+                let c = throughput * s.color * emission * w;
+                radiance += select(limit(c), c, camera);
             }
-            let c = throughput * light;
-            radiance += select(limit(c), c, camera);
+
+            transmission = material.params.y * (1.0 - material.base.w);
+            if !have_albedo && !shiny(material) {
+                result.albedo = guide_albedo(s, material);
+                have_albedo = true;
+            }
+            if bounce == max_bounces {
+                break;
+            }
+
+            frame = basis(s.normal);
+            wo = -direction * frame;
+            opaque = 1.0 - transmission;
+            if opaque > 0.0 {
+                l = lobes(s, wo, blur);
+            }
+        } else if bounce == max_bounces {
             break;
         }
 
-        let s = surface_at(hit, origin, direction);
-        let material = materials[s.material];
-        if !s.front && material.params.y > 0.0 {
-            // Light travelled inside the glass to get here.
-            throughput *= exp(-absorb * hit.t);
-        }
-        if !have_normal {
-            result.normal = s.normal;
-            result.depth = hit.t;
-            have_normal = true;
-        }
-
-        let emission = material.params.w;
-        if emission > 0.0 && !counted {
-            var w = 1.0;
-            if !specular && flag(FLAG_NEE) {
-                let cos_light = abs(dot(s.geometric, direction));
-                let light_pdf = emitter_density(s.material) * hit.t * hit.t / max(cos_light, 1e-6);
-                w = power_heuristic(pdf, light_pdf);
+        // One call for surfaces and fog: every call site is another copy of the
+        // traversal, which some shader compilers take very long over.
+        if flag(FLAG_NEE) && (in_fog || opaque > 0.0) {
+            var x = fog_point;
+            var geometric = vec3<f32>(0.0);
+            if !in_fog {
+                x = offset_ray(s.position, s.geometric);
+                geometric = s.geometric;
             }
-            let c = throughput * s.color * emission * w;
-            radiance += select(limit(c), c, camera);
+            radiance += limit(throughput * direct(x, geometric, l, frame, wo, opaque, in_fog));
         }
 
-        let transmission = material.params.y * (1.0 - material.base.w);
-        if !have_albedo && !shiny(material) {
-            result.albedo = guide_albedo(s, material);
-            have_albedo = true;
-        }
-        if bounce == max_bounces {
-            break;
-        }
-
-        let frame = basis(s.normal);
-        let wo = -direction * frame;
-        let opaque = 1.0 - transmission;
-        var l: Lobes;
-        if opaque > 0.0 {
-            l = lobes(s, wo, blur);
-            if flag(FLAG_NEE) {
-                radiance += limit(throughput * direct(s, l, frame, wo, opaque));
-            }
+        if in_fog {
+            let next = sample_phase(direction);
+            pdf = phase(dot(direction, next));
+            blur = max(blur, soften(pdf));
+            specular = false;
+            scattered = true;
+            through_glass = false;
+            vertex = fog_point;
+            origin = fog_point;
+            direction = next;
+            continue;
         }
 
         var wi: vec3<f32>;

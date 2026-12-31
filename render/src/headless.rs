@@ -155,7 +155,8 @@ impl Headless {
     }
 
     /// Path traces a picture. Several `moments` of one shutter time give motion
-    /// blur; they share the samples. `progress` gets samples done and wanted.
+    /// blur; they share the samples. `progress` gets samples done and wanted,
+    /// and returns false to cancel.
     #[allow(clippy::too_many_arguments)]
     pub fn trace(
         &mut self,
@@ -165,7 +166,7 @@ impl Headless {
         width: u32,
         height: u32,
         samples: u32,
-        mut progress: impl FnMut(u32, u32),
+        mut progress: impl FnMut(u32, u32) -> bool,
     ) -> Result<Image, String> {
         let (width, height) = (width.clamp(16, 8192), height.clamp(16, 8192));
         let samples = samples.clamp(1, 1 << 20);
@@ -207,7 +208,7 @@ impl Headless {
         settings: &TraceSettings,
         size: (u32, u32),
         samples: u32,
-        progress: &mut impl FnMut(u32, u32),
+        progress: &mut impl FnMut(u32, u32) -> bool,
     ) -> Result<(), String> {
         let mut done = 0;
         for part in 0..parts {
@@ -238,7 +239,9 @@ impl Headless {
                     .poll(wgpu::PollType::Wait)
                     .map_err(|e| e.to_string())?;
                 done += count;
-                progress(done, samples);
+                if !progress(done, samples) {
+                    return Err("render cancelled".into());
+                }
             }
         }
         Ok(())

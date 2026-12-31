@@ -4,18 +4,22 @@ use eframe::egui::{self, Key, PointerButton};
 use eframe::egui_wgpu::RenderState;
 use glam::{Mat4, Vec2, Vec3};
 use ultimate_engine_core::query::node_bounds;
-use ultimate_engine_core::{Command, NodeId, Transform};
+use ultimate_engine_core::{Aabb, Command, NodeId, Transform};
 use ultimate_engine_player::{Presenter, game_view, hud, read_input};
-use ultimate_engine_render::{OrbitCamera, RenderMode, RenderOptions, View};
+use ultimate_engine_render::{
+    OrbitCamera, OverlayVertex, RenderMode, RenderOptions, TraceSettings, View,
+};
 use ultimate_engine_runtime::Input;
 
 use crate::editor::Editor;
 use crate::gizmo::{self, Tool};
+use crate::pathview::{PathView, TARGET_SAMPLES};
 use crate::team_panel;
 
 const ORBIT: f32 = 0.008;
 const SNAP_DISTANCE: f32 = 0.25;
 const SNAP_ANGLE: f32 = 15.0;
+const SELECTED: egui::Color32 = egui::Color32::from_rgb(255, 170, 40);
 
 /// A node being dragged, as it was when the drag began.
 struct Dragged {
@@ -38,6 +42,10 @@ pub struct Viewport {
     pub tool: Tool,
     pub mode: RenderMode,
     pub grid: bool,
+    /// Show the path traced picture instead of the real time one.
+    pub path_traced: bool,
+    pub trace: TraceSettings,
+    pathview: PathView,
     presenter: Presenter,
     drag: Option<Drag>,
     hovered: Option<usize>,
@@ -52,6 +60,70 @@ fn snap(value: f32, step: f32, enabled: bool) -> f32 {
     }
 }
 
+fn screen(view: &View, rect: egui::Rect, point: Vec3) -> Option<egui::Pos2> {
+    let size = Vec2::new(rect.width().max(1.0), rect.height().max(1.0));
+    gizmo::to_screen(view, size, point).map(|s| rect.min + egui::vec2(s.x, s.y))
+}
+
+/// The edges of a box, drawn over the picture.
+fn outline(
+    painter: &egui::Painter,
+    view: &View,
+    rect: egui::Rect,
+    bounds: Aabb,
+    color: egui::Color32,
+) {
+    if bounds.is_empty() {
+        return;
+    }
+    let (a, b) = (bounds.min, bounds.max);
+    let corner = |i: usize| {
+        Vec3::new(
+            if i & 1 == 0 { a.x } else { b.x },
+            if i & 2 == 0 { a.y } else { b.y },
+            if i & 4 == 0 { a.z } else { b.z },
+        )
+    };
+    for i in 0..8 {
+        for bit in [1, 2, 4] {
+            if i & bit == 0
+                && let (Some(from), Some(to)) = (
+                    screen(view, rect, corner(i)),
+                    screen(view, rect, corner(i | bit)),
+                )
+            {
+                painter.line_segment([from, to], egui::Stroke::new(1.5_f32, color));
+            }
+        }
+    }
+}
+
+/// The gizmo handles as flat triangles; their colours are linear.
+fn overlay_triangles(
+    painter: &egui::Painter,
+    view: &View,
+    rect: egui::Rect,
+    vertices: &[OverlayVertex],
+) {
+    let mut mesh = egui::Mesh::default();
+    for triangle in vertices.as_chunks::<3>().0 {
+        let points: Vec<egui::Pos2> = triangle
+            .iter()
+            .filter_map(|v| screen(view, rect, Vec3::from_array(v.position)))
+            .collect();
+        if points.len() < 3 {
+            continue;
+        }
+        let first = mesh.vertices.len() as u32;
+        for (v, p) in triangle.iter().zip(points) {
+            let [r, g, b, a] = v.color;
+            mesh.colored_vertex(p, egui::Rgba::from_rgba_unmultiplied(r, g, b, a).into());
+        }
+        mesh.add_triangle(first, first + 1, first + 2);
+    }
+    painter.add(mesh);
+}
+
 impl Viewport {
     pub fn new(state: &RenderState) -> Self {
         Self {
@@ -59,6 +131,9 @@ impl Viewport {
             tool: Tool::Move,
             mode: RenderMode::Shaded,
             grid: true,
+            path_traced: false,
+            trace: TraceSettings::default(),
+            pathview: PathView::default(),
             presenter: Presenter::new(state),
             drag: None,
             hovered: None,
@@ -308,23 +383,27 @@ impl Viewport {
             let active = self.drag.as_ref().map(|d| d.axis).or(self.hovered);
             gizmo::draw(self.tool, origin, &view, active)
         });
-        let options = RenderOptions {
-            mode: self.mode,
-            grid: self.grid,
-            shadows: true,
-            helpers: true,
-            selection: &editor.selection,
-            overlay: &overlay,
-        };
-        self.presenter.show(
-            ui,
-            state,
-            rect,
-            editor.world(),
-            &editor.view_scene(),
-            &view,
-            &options,
-        );
+        if self.path_traced {
+            self.show_traced(ui, editor, state, &view, rect, &overlay);
+        } else {
+            let options = RenderOptions {
+                mode: self.mode,
+                grid: self.grid,
+                shadows: true,
+                helpers: true,
+                selection: &editor.selection,
+                overlay: &overlay,
+            };
+            self.presenter.show(
+                ui,
+                state,
+                rect,
+                editor.world(),
+                &editor.view_scene(),
+                &view,
+                &options,
+            );
+        }
         self.teammates(ui, editor, &view, rect);
         let hint = if editor.scene().is_empty() {
             "Empty scene. Use Add, or type `table` in the console."
@@ -340,13 +419,61 @@ impl Viewport {
         );
     }
 
+    /// The path traced picture, with the selection and handles drawn over it.
+    fn show_traced(
+        &mut self,
+        ui: &egui::Ui,
+        editor: &mut Editor,
+        state: &RenderState,
+        view: &View,
+        rect: egui::Rect,
+        handles: &[OverlayVertex],
+    ) {
+        let scene = editor.view_scene();
+        let shown = self.pathview.show(
+            ui,
+            state,
+            rect,
+            editor.generation,
+            editor.world(),
+            &scene,
+            view,
+            &self.trace,
+            self.presenter.cache(),
+        );
+        let painter = ui.painter_at(rect);
+        if let Err(error) = shown {
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(19, 20, 25));
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                error,
+                egui::FontId::proportional(14.0),
+                egui::Color32::LIGHT_RED,
+            );
+            return;
+        }
+        for &id in editor.selection.iter().take(64) {
+            let bounds = node_bounds(editor.world(), &scene, id, self.presenter.cache());
+            outline(&painter, view, rect, bounds, SELECTED);
+        }
+        overlay_triangles(&painter, view, rect, handles);
+        painter.text(
+            rect.right_top() + egui::vec2(-10.0, 8.0),
+            egui::Align2::RIGHT_TOP,
+            format!(
+                "path traced · {}/{TARGET_SAMPLES} samples",
+                self.pathview.samples()
+            ),
+            egui::FontId::proportional(12.0),
+            egui::Color32::from_white_alpha(170),
+        );
+    }
+
     /// Boxes around what teammates have selected, with their names.
     fn teammates(&mut self, ui: &egui::Ui, editor: &Editor, view: &View, rect: egui::Rect) {
         let Some(team) = &editor.team else { return };
         let scene = editor.view_scene();
-        let size = Vec2::new(rect.width().max(1.0), rect.height().max(1.0));
-        let screen =
-            |p: Vec3| gizmo::to_screen(view, size, p).map(|s| rect.min + egui::vec2(s.x, s.y));
         let painter = ui.painter_at(rect);
         let others = team
             .peers
@@ -356,29 +483,13 @@ impl Viewport {
             let color = team_panel::color(peer);
             for &id in peer.selection.iter().take(64) {
                 let bounds = node_bounds(editor.world(), &scene, id, self.presenter.cache());
+                outline(&painter, view, rect, bounds, color);
                 if bounds.is_empty() {
                     continue;
                 }
                 let (a, b) = (bounds.min, bounds.max);
-                let corner = |i: usize| {
-                    Vec3::new(
-                        if i & 1 == 0 { a.x } else { b.x },
-                        if i & 2 == 0 { a.y } else { b.y },
-                        if i & 4 == 0 { a.z } else { b.z },
-                    )
-                };
-                for i in 0..8 {
-                    for bit in [1, 2, 4] {
-                        if i & bit == 0
-                            && let (Some(from), Some(to)) =
-                                (screen(corner(i)), screen(corner(i | bit)))
-                        {
-                            painter.line_segment([from, to], egui::Stroke::new(1.5_f32, color));
-                        }
-                    }
-                }
                 let top = Vec3::new((a.x + b.x) * 0.5, b.y, (a.z + b.z) * 0.5);
-                if let Some(at) = screen(top) {
+                if let Some(at) = screen(view, rect, top) {
                     painter.text(
                         at + egui::vec2(0.0, -6.0),
                         egui::Align2::CENTER_BOTTOM,

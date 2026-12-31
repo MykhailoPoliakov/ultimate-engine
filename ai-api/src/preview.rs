@@ -176,7 +176,7 @@ impl Preview {
                 shot.width,
                 shot.height,
                 samples,
-                |_, _| {},
+                |_, _| true,
             )?,
             None => {
                 let options = RenderOptions {
@@ -255,7 +255,7 @@ impl Preview {
                         shot.width,
                         shot.height,
                         samples,
-                        |_, _| {},
+                        |_, _| true,
                     )?
                 }
                 None => {

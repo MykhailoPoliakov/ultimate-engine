@@ -6,6 +6,8 @@ mod editor;
 mod gizmo;
 mod hierarchy;
 mod inspector;
+mod pathview;
+mod render_window;
 mod team;
 mod team_panel;
 mod timeline;
@@ -26,6 +28,7 @@ pub use editor::Editor;
 use bottom::Bottom;
 use gizmo::Tool;
 use hierarchy::{Hierarchy, Request};
+use render_window::RenderWindow;
 use team::split_invite;
 use team_panel::TeamRequest;
 use viewport::Viewport;
@@ -70,6 +73,7 @@ struct Watch {
 struct EditorApp {
     editor: Editor,
     viewport: Viewport,
+    render: RenderWindow,
     hierarchy: Hierarchy,
     bottom: Bottom,
     confirm: Option<Action>,
@@ -145,6 +149,7 @@ impl EditorApp {
         let mut app = Self {
             editor: Editor::starter(),
             viewport: Viewport::new(state),
+            render: RenderWindow::default(),
             hierarchy: Hierarchy::default(),
             bottom: Bottom::default(),
             confirm: None,
@@ -574,6 +579,7 @@ impl EditorApp {
                 ui.separator();
                 egui::ComboBox::from_id_salt("mode")
                     .selected_text(match self.viewport.mode {
+                        _ if self.viewport.path_traced => "Path traced",
                         RenderMode::Shaded => "Shaded",
                         RenderMode::Wireframe => "Wireframe",
                         RenderMode::Normals => "Normals",
@@ -586,10 +592,28 @@ impl EditorApp {
                             (RenderMode::Normals, "Normals"),
                             (RenderMode::Ids, "Object colours"),
                         ] {
-                            ui.selectable_value(&mut self.viewport.mode, mode, label);
+                            let chosen = !self.viewport.path_traced && self.viewport.mode == mode;
+                            if ui.selectable_label(chosen, label).clicked() {
+                                self.viewport.mode = mode;
+                                self.viewport.path_traced = false;
+                            }
+                        }
+                        if ui
+                            .selectable_label(self.viewport.path_traced, "Path traced")
+                            .on_hover_text("photorealistic ray tracing")
+                            .clicked()
+                        {
+                            self.viewport.path_traced = true;
                         }
                     });
-                ui.checkbox(&mut self.viewport.grid, "Grid");
+                if self.viewport.path_traced {
+                    ui.checkbox(&mut self.viewport.trace.denoise, "Denoise");
+                } else {
+                    ui.checkbox(&mut self.viewport.grid, "Grid");
+                }
+                if ui.button("Render").on_hover_text("F12").clicked() {
+                    self.render.open = true;
+                }
                 ui.separator();
             });
             let button = if playing {
@@ -653,6 +677,9 @@ impl EditorApp {
         }
         if self.editor.game.is_some() {
             return;
+        }
+        if pressed(Modifiers::NONE, Key::F12) {
+            self.render.open = true;
         }
         // Shift variants first: the plain ones would also match them.
         if pressed(shift, Key::S) {
@@ -803,6 +830,7 @@ impl eframe::App for EditorApp {
                 }
             });
         self.dialogs(ctx);
+        self.render.show(ctx, &mut self.editor, &self.viewport);
 
         // A finished drag or slider becomes its own undo step.
         if !ctx.input(|i| i.pointer.any_down()) {
