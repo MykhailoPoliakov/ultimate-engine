@@ -14,6 +14,12 @@ STATUS BY VISION PHASE (2026-12-31)
                   UVs, polygon edit mode.
 4 Runtime         done: physics (Rapier), behaviors, input, Lua, player.
                   Missing: audio, packaging command, game networking.
+  Physics         first version done: joints and motors, cloth, jelly, ropes,
+                  tearing, liquids, shattering, particle emitters, wind,
+                  debug view, settle, simulated renders. Missing: ragdolls,
+                  vehicles, character controller beyond the player, forces
+                  and explosions, liquid on the GPU, caching a simulation as
+                  animation, Geometry Nodes style effects.
 5 Animation       started: keyframes on node transforms, timeline with
                   auto-key, `key` statement, glTF export. Missing: skeletons,
                   skinning, curve editor, animation import.
@@ -58,6 +64,12 @@ KNOWN LIMITS
 - The path tracer's rough glass loses some energy (no multiple scattering
   compensation), and caustics are noisy.
 - The software (WARP) GPU is too slow for path tracing and renders it wrongly.
+- Liquid is limited to 3000 particles per body and looks grainy close up.
+- Shattering uses the convex hull of concave shapes; pieces do not break again.
+- Soft bodies do not trigger gameplay (coins, hazards) and do not break
+  rigid things.
+- A heavy scene (the whole physics playground) runs near real time on a 12
+  core PC; there is no level of detail for simulation yet.
 - Folder projects with large Source/ or asset trees are re-read on save.
 - The editor checks for outside changes once a second.
 - The built in assistant has only been tested against a local mock server,

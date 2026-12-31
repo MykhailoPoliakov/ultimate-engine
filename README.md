@@ -92,6 +92,47 @@ clean with few samples. With `caustics on` light transport is physical, but
 needs many more samples. On GPUs without Vulkan (DirectX 12 only) the first
 path traced picture takes about 15 s to prepare.
 
+## Physics
+
+![Physics playground, path traced: cloth, wrecking ball, water, jelly, flag and breaking glass](docs/physics.png)
+
+`examples/physics.ues` after 1.6 s, path traced. Open it in the editor
+(**File > Examples > Physics playground**) and press **F5**.
+
+| What | How |
+| --- | --- |
+| Rigid bodies | `body=dynamic mass= bounce= friction=` (meshes are solid by default) |
+| Joints | `joint=hinge\|slider\|ball\|fixed\|rope\|spring to=node anchor= axis= limits= motor=` |
+| Cloth | `body=cloth pin=top\|left\|corners\|edges stiffness= tear=` |
+| Jelly | `body=soft stiffness=` (keeps its volume and wobbles) |
+| Ropes | a `tube` with `body=rope pin=ends` |
+| Liquids | `body=fluid` fills the shape; light things float |
+| Shattering | `breaks=4` breaks when hit faster than 4 m/s |
+| Particles | `emit=80 life= speed= spread= particle= weight=` |
+| Wind | `env wind=2,0,1` pushes cloth and particles |
+
+```sh
+ult sim game.ult 3                              # play headless and report what happened
+ult render game.ult --sim 2 -o shot.png         # picture after 2 s of physics
+ult render game.ult --mode physics --sim 1      # colliders, joints and contacts
+ult render game.ult --mode path --sim 0 --frames 72 --fps 24 -o fall.png   # physics video
+ult do game.ult settle 3                        # keep where things came to rest
+```
+
+- **Settle** works like applying a simulation in Blender: drop or drape things
+  (a tablecloth, scattered books), and the result becomes the model, undoable.
+- **In the editor** the **Physics** box outlines colliders, joints and soft body
+  meshes; **Add > Physics** has ready-made cloth, jelly, water and more.
+- **AI agents** get `help physics`, and `view` takes `"sim": 2` or
+  `"mode": "physics"`.
+
+Rigid bodies, joints, cloth, jelly and ropes are [Rapier](https://rapier.rs);
+liquids are a position based fluid solver written for this engine, coupled
+both ways with rigid bodies. Simulations are the same every run. On a 12 core
+PC each kind simulates faster than real time on its own; a heavy scene such
+as the whole playground can play in slight slow motion rather than drop
+frames.
+
 ## The editor
 
 - **Viewport:** left click selects (click again to reach a part), right drag
@@ -260,7 +301,7 @@ scene's objects. Changes that would stop the project from loading are refused.
 | --- | --- | --- |
 | `ultimate-engine-core` | `engine-core` | math, geometry, scene graph, commands and undo, project formats, queries |
 | `ultimate-engine-render` | `render` | wgpu renderer (PBR, shadows, sky, grid), path tracer, headless capture |
-| `ultimate-engine-runtime` | `runtime` | physics, behaviors, Lua, playtesting |
+| `ultimate-engine-runtime` | `runtime` | physics (rigid, joints, soft, liquid, particles), behaviors, Lua, playtesting |
 | `ultimate-engine-script` | `script` | the scene language and generators |
 | `ultimate-engine-collab` | `collab` | team server (`ult-server`), protocol, locks, client sync |
 | `ultimate-engine-ai` | `ai-api` | MCP server, assistant, LLM provider, previews (optional layer) |

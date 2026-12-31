@@ -54,6 +54,13 @@ agree. The editor shows a posed copy of the scene and never writes it back.
 **Runtime works on a copy.** Play mode and `sim` clone the world, so playing
 never changes the project.
 
+**Simulated shapes are ordinary meshes.** Soft bodies and liquids get a private
+asset in the game's copy and rewrite its geometry once per displayed frame, so
+renderers, picking and export need no special cases. Rigid and soft bodies are
+Rapier; the fluid solver works on a snapshot of the colliders, so it runs in
+parallel with Rapier's step and pushes back afterwards. `settle` is the only
+way results reach the project, as ordinary undoable commands.
+
 **Two renderers, one scene.** The rasterizer draws the interactive view; the
 path tracer (`render::trace`) makes photorealistic pictures from the same
 `World`. The path tracer is plain compute shaders, so it needs no ray tracing

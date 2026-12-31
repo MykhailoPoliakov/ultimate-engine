@@ -1,3 +1,28 @@
+2026-12-31 - Physics (vision section 11)
+
+- Joints (hinge, slider, ball, fixed, rope, spring) with limits and motors.
+- Cloth, jelly and ropes on Rapier's soft bodies (two way with rigid bodies),
+  pinning, tearing, wind. Deformed shapes are written back into meshes, so
+  both renderers and exports show them.
+- Liquids: a position based fluid solver (runtime/src/fluid.rs) pushing and
+  pushed by rigid bodies, surfaced with surface nets as a glassy mesh.
+- Shattering into Voronoi pieces when hit faster than `breaks=`.
+- Particle emitters; `env wind=`.
+- `settle` applies a simulation to the model; `ult render --sim`, `--mode
+  physics` and the MCP `view` tool show it; editor Physics overlay, inspector,
+  Add > Physics menu; examples/physics.ues; `help physics`.
+- Speed: liquid steps on another core while Rapier steps; play caps catch-up
+  time so heavy scenes slow down instead of stalling.
+
+Verification: physics tests check outcomes (pendulum length, motor speed, rope
+length, cloth not entering a ball, pinned flag under wind, jelly volume, water
+staying in its tank with a cork floating above iron, ball breaking glass only
+when fast, identical results across runs). The editor was driven offscreen
+(Physics overlay, Play) and screenshots inspected; not played by hand, and the
+frame rate in a real window was not measured.
+
+----
+
 2026-12-31 - Path traced render engine
 
 - `render::trace`: GPU compute path tracer with a two level BVH (instanced
