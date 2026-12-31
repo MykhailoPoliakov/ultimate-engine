@@ -23,6 +23,7 @@ pub use shapes::collisions;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::TAU;
+use std::time::{Duration, Instant};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use rapier3d::math::Pose;
@@ -38,6 +39,8 @@ use ultimate_engine_core::{
 /// Simulation step in seconds.
 pub const STEP: f32 = 1.0 / 60.0;
 const EVENT_LIMIT: usize = 200;
+/// Simulation time a displayed frame may take while catching up.
+const FRAME_BUDGET: Duration = Duration::from_millis(12);
 /// Chunks shattering may create in one game.
 const FRAGMENT_LIMIT: usize = 240;
 const PIECES: usize = 14;
@@ -982,18 +985,21 @@ impl Game {
         self.log(format!("respawned ({reason})"));
     }
 
-    /// Advances by `elapsed` seconds in fixed steps.
+    /// Advances by `elapsed` seconds in fixed steps. A scene too heavy to keep
+    /// up plays in slow motion rather than dropping ever further behind.
     pub fn update(&mut self, input: Input, elapsed: f32) {
         self.pending_pressed |= input.pressed;
         self.accumulator = (self.accumulator + elapsed.max(0.0)).min(0.25);
+        let started = Instant::now();
         let mut advanced = false;
-        while self.accumulator >= STEP {
+        while self.accumulator >= STEP && (!advanced || started.elapsed() < FRAME_BUDGET) {
             self.accumulator -= STEP;
             let mut step_input = input;
             step_input.pressed = std::mem::take(&mut self.pending_pressed);
             self.advance(&step_input);
             advanced = true;
         }
+        self.accumulator = self.accumulator.min(STEP);
         if advanced {
             self.reshape();
         }
@@ -1063,7 +1069,30 @@ impl Game {
             .iter()
             .map(|(h, b)| (h, b.linvel()))
             .collect();
-        self.physics.step();
+        // The liquid moves against where things are now while the rigid world
+        // steps, on another core.
+        let obstacles = (!self.fluids.is_empty()).then(|| {
+            let reach = self
+                .fluids
+                .iter()
+                .map(fluid::Fluid::reach)
+                .fold(0.0, f32::max);
+            contact::Obstacles::new(&self.physics, reach)
+        });
+        let (gravity, floor) = (self.physics.gravity, self.kill_height);
+        let (physics, fluids) = (&mut self.physics, &mut self.fluids);
+        let ((), pushes) = rayon::join(
+            || physics.step(),
+            || {
+                obstacles.as_ref().map_or_else(Vec::new, |obstacles| {
+                    fluids
+                        .iter_mut()
+                        .flat_map(|f| f.step(obstacles, gravity, STEP, floor))
+                        .collect()
+                })
+            },
+        );
+        fluid::push(&mut self.physics, pushes);
 
         for i in 0..self.actors.len() {
             let actor = &self.actors[i];
@@ -1087,9 +1116,6 @@ impl Game {
             }
         }
         self.shatter(&speeds);
-        for fluid in &mut self.fluids {
-            fluid.step(&mut self.physics, STEP, self.kill_height);
-        }
         self.spray();
         self.triggers();
         if let Some(player) = self.player {

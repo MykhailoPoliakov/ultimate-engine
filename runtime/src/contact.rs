@@ -1,18 +1,22 @@
 //! Pushing loose particles (liquid, sparks) out of the rigid world.
 
 use glam::Vec3;
-use rapier3d::prelude::{Collider, PhysicsWorld, RigidBodyHandle};
+use rapier3d::math::Pose;
+use rapier3d::prelude::{PhysicsWorld, RigidBodyHandle, SharedShape};
 use ultimate_engine_core::Aabb;
 
-struct Obstacle<'a> {
+struct Obstacle {
     bounds: Aabb,
-    collider: &'a Collider,
+    pose: Pose,
+    shape: SharedShape,
+    body: Option<RigidBodyHandle>,
     owner: u128,
 }
 
-/// Solid rigid colliders as they are this step.
-pub struct Obstacles<'a> {
-    list: Vec<Obstacle<'a>>,
+/// Solid rigid colliders as they are now. Owns its copies (shapes are shared),
+/// so particles can move while the rigid world steps.
+pub struct Obstacles {
+    list: Vec<Obstacle>,
 }
 
 pub struct Hit {
@@ -22,8 +26,8 @@ pub struct Hit {
     pub body: Option<RigidBodyHandle>,
 }
 
-impl<'a> Obstacles<'a> {
-    pub fn new(physics: &'a PhysicsWorld, margin: f32) -> Self {
+impl Obstacles {
+    pub fn new(physics: &PhysicsWorld, margin: f32) -> Self {
         let list = physics
             .colliders
             .iter()
@@ -40,7 +44,9 @@ impl<'a> Obstacles<'a> {
                 let aabb = c.compute_aabb();
                 Obstacle {
                     bounds: Aabb::new(aabb.mins - Vec3::splat(margin), aabb.maxs + margin),
-                    collider: c,
+                    pose: *c.position(),
+                    shape: c.shared_shape().clone(),
+                    body: c.parent(),
                     owner: c.user_data,
                 }
             })
@@ -57,10 +63,9 @@ impl<'a> Obstacles<'a> {
             if o.owner == skip || p.cmplt(b.min).any() || p.cmpgt(b.max).any() {
                 continue;
             }
-            let pose = o.collider.position();
-            let local = pose.inverse_transform_point(p);
-            let projection = o.collider.shape().project_local_point(local, false);
-            let surface = pose.transform_point(projection.point);
+            let local = o.pose.inverse_transform_point(p);
+            let projection = o.shape.project_local_point(local, false);
+            let surface = o.pose.transform_point(projection.point);
             let away = if projection.is_inside {
                 surface - p
             } else {
@@ -81,7 +86,7 @@ impl<'a> Obstacles<'a> {
                 Hit {
                     point: surface + normal * radius,
                     normal,
-                    body: o.collider.parent(),
+                    body: o.body,
                 },
             ));
         }

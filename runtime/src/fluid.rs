@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::f32::consts::PI;
 
 use glam::{IVec3, Vec3};
-use rapier3d::prelude::PhysicsWorld;
+use rapier3d::prelude::{PhysicsWorld, RigidBodyHandle};
 use rayon::prelude::*;
 use ultimate_engine_core::geometry::PolyMesh;
 use ultimate_engine_core::{Aabb, AssetId, NodeId};
@@ -18,6 +18,25 @@ const ITERATIONS: u32 = 3;
 const DENSITY: f32 = 1000.0;
 /// Cells per axis of the surface grid at most.
 const GRID_LIMIT: i32 = 96;
+
+/// An impulse a particle gave a rigid body.
+pub struct Push {
+    body: RigidBodyHandle,
+    impulse: Vec3,
+    point: Vec3,
+}
+
+pub fn push(physics: &mut PhysicsWorld, pushes: Vec<Push>) {
+    for p in pushes {
+        if let Some(body) = physics.bodies.get_mut(p.body)
+            && body.is_dynamic()
+        {
+            // A light object cannot be thrown around by one particle.
+            let limit = body.mass() * 0.05;
+            body.apply_impulse_at_point(p.impulse.clamp_length_max(limit), p.point, true);
+        }
+    }
+}
 
 pub struct Fluid {
     pub node: NodeId,
@@ -140,10 +159,18 @@ impl Fluid {
         DENSITY * self.spacing.powi(3)
     }
 
-    pub fn step(&mut self, physics: &mut PhysicsWorld, dt: f32, floor: f32) {
+    /// How far around obstacles particles look for them.
+    pub fn reach(&self) -> f32 {
+        self.spacing
+    }
+
+    /// Moves the liquid against a snapshot of the rigid world and returns the
+    /// pushes it gave back, for [`push`].
+    pub fn step(&mut self, obstacles: &Obstacles, gravity: Vec3, dt: f32, floor: f32) -> Vec<Push> {
         let dt = dt / SUBSTEPS as f32;
+        let mut pushes = Vec::new();
         for _ in 0..SUBSTEPS {
-            self.substep(physics, dt);
+            self.substep(obstacles, gravity, dt, &mut pushes);
         }
         // Liquid that escaped the scene is gone.
         let kept: Vec<usize> = (0..self.positions.len())
@@ -153,10 +180,10 @@ impl Fluid {
             self.positions = kept.iter().map(|&i| self.positions[i]).collect();
             self.velocities = kept.iter().map(|&i| self.velocities[i]).collect();
         }
+        pushes
     }
 
-    fn substep(&mut self, physics: &mut PhysicsWorld, dt: f32) {
-        let gravity = physics.gravity;
+    fn substep(&mut self, obstacles: &Obstacles, gravity: Vec3, dt: f32, pushes: &mut Vec<Push>) {
         let previous = self.positions.clone();
         for (p, v) in self.positions.iter_mut().zip(&mut self.velocities) {
             *v += gravity * dt;
@@ -167,68 +194,63 @@ impl Fluid {
         let radius = self.spacing * 0.5;
         let rest = self.rest;
         let mass = self.particle_mass();
-        let mut impulses = Vec::new();
-        {
-            let obstacles = Obstacles::new(physics, radius * 2.0);
-            let reference = poly6((0.2 * h).powi(2), h);
-            let epsilon = 0.1 / (h * h);
-            for iteration in 0..ITERATIONS {
-                let lambdas: Vec<f32> = self
-                    .positions
-                    .par_iter()
-                    .zip(&near)
-                    .map(|(&p, list)| {
-                        let mut density = poly6(0.0, h);
-                        let mut own = Vec3::ZERO;
-                        let mut others = 0.0;
-                        for &j in list {
-                            let offset = p - self.positions[j as usize];
-                            density += poly6(offset.length_squared(), h);
-                            let g = spiky_gradient(offset, h) / rest;
-                            own += g;
-                            others += g.length_squared();
-                        }
-                        let constraint = (density / rest - 1.0).max(-0.02);
-                        -constraint / (own.length_squared() + others + epsilon)
-                    })
-                    .collect();
-                let moves: Vec<Vec3> = self
-                    .positions
-                    .par_iter()
-                    .enumerate()
-                    .map(|(i, &p)| {
-                        let mut delta = Vec3::ZERO;
-                        for &j in &near[i] {
-                            let offset = p - self.positions[j as usize];
-                            let ratio = poly6(offset.length_squared(), h) / reference;
-                            let repel = -0.0005 * h * h * ratio.powi(4);
-                            delta += spiky_gradient(offset, h)
-                                * (lambdas[i] + lambdas[j as usize] + repel);
-                        }
-                        (delta / rest).clamp_length_max(radius)
-                    })
-                    .collect();
-                for (i, delta) in moves.into_iter().enumerate() {
-                    let mut p = self.positions[i] + delta;
-                    if let Some(hit) = obstacles.push_out(p, radius, u128::MAX) {
-                        if iteration == 0
-                            && let Some(body) = hit.body
-                        {
-                            impulses.push((body, (p - hit.point) * (mass / dt), hit.point));
-                        }
-                        p = hit.point;
+        let reference = poly6((0.2 * h).powi(2), h);
+        let epsilon = 0.1 / (h * h);
+        for iteration in 0..ITERATIONS {
+            let lambdas: Vec<f32> = self
+                .positions
+                .par_iter()
+                .zip(&near)
+                .map(|(&p, list)| {
+                    let mut density = poly6(0.0, h);
+                    let mut own = Vec3::ZERO;
+                    let mut others = 0.0;
+                    for &j in list {
+                        let offset = p - self.positions[j as usize];
+                        density += poly6(offset.length_squared(), h);
+                        let g = spiky_gradient(offset, h) / rest;
+                        own += g;
+                        others += g.length_squared();
                     }
-                    self.positions[i] = p;
-                }
-            }
-        }
-        for (body, impulse, point) in impulses {
-            if let Some(body) = physics.bodies.get_mut(body)
-                && body.is_dynamic()
-            {
-                // A light object cannot be thrown around by one particle.
-                let limit = body.mass() * 0.05;
-                body.apply_impulse_at_point(impulse.clamp_length_max(limit), point, true);
+                    let constraint = (density / rest - 1.0).max(-0.02);
+                    -constraint / (own.length_squared() + others + epsilon)
+                })
+                .collect();
+            let moves: Vec<Vec3> = self
+                .positions
+                .par_iter()
+                .enumerate()
+                .map(|(i, &p)| {
+                    let mut delta = Vec3::ZERO;
+                    for &j in &near[i] {
+                        let offset = p - self.positions[j as usize];
+                        let ratio = poly6(offset.length_squared(), h) / reference;
+                        let repel = -0.0005 * h * h * ratio.powi(4);
+                        delta +=
+                            spiky_gradient(offset, h) * (lambdas[i] + lambdas[j as usize] + repel);
+                    }
+                    (delta / rest).clamp_length_max(radius)
+                })
+                .collect();
+            let corrected: Vec<(Vec3, Option<Push>)> = moves
+                .into_par_iter()
+                .enumerate()
+                .map(|(i, delta)| {
+                    let p = self.positions[i] + delta;
+                    let Some(hit) = obstacles.push_out(p, radius, u128::MAX) else {
+                        return (p, None);
+                    };
+                    let back = hit.body.filter(|_| iteration == 0).map(|body| Push {
+                        body,
+                        impulse: (p - hit.point) * (mass / dt),
+                        point: hit.point,
+                    });
+                    (hit.point, back)
+                })
+                .collect();
+            for (i, (p, back)) in corrected.into_iter().enumerate() {
+                self.positions[i] = p;
+                pushes.extend(back);
             }
         }
         for i in 0..self.positions.len() {
@@ -238,7 +260,7 @@ impl Fluid {
         // XSPH viscosity: neighbours move together.
         let smoothed: Vec<Vec3> = self
             .velocities
-            .iter()
+            .par_iter()
             .enumerate()
             .map(|(i, &v)| {
                 let p = self.positions[i];
