@@ -33,7 +33,11 @@ use team::split_invite;
 use team_panel::TeamRequest;
 use viewport::Viewport;
 
-const EXAMPLES: [(&str, &str); 5] = [
+const EXAMPLES: [(&str, &str); 6] = [
+    (
+        "Ray traced still life",
+        include_str!("../../examples/pathtraced.ues"),
+    ),
     ("Animation", include_str!("../../examples/animation.ues")),
     (
         "Dining room",
