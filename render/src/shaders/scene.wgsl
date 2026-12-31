@@ -189,7 +189,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     color += f0 * mirror * (1.0 - roughness * 0.5) * (ambient + 0.4);
     color += base * in.params.z;
 
-    return vec4<f32>(aces(color), 1.0);
+    // Glass: an edge-on view reflects more, so it covers more. Opaque surfaces
+    // need exactly 1: coverage dithering drops samples even at 0.999, and
+    // interpolating 1.0 across a triangle does not always give 1.0 back.
+    var alpha = 1.0;
+    if in.color.a < 0.99 {
+        let edge = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+        alpha = mix(in.color.a, 1.0, edge);
+        color += sky_color(reflected) * edge + vec3<f32>(studio * 0.3);
+    }
+    return vec4<f32>(aces(color), alpha);
 }
 
 struct Background {

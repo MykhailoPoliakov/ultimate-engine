@@ -26,6 +26,8 @@ struct Spec<'a> {
     depth_compare: wgpu::CompareFunction,
     blend: bool,
     samples: u32,
+    /// Fragment alpha sets how many samples a surface covers.
+    coverage: bool,
     bias: wgpu::DepthBiasState,
 }
 
@@ -33,7 +35,12 @@ fn build(device: &wgpu::Device, shader: &wgpu::ShaderModule, spec: Spec) -> wgpu
     let target = [Some(wgpu::ColorTargetState {
         format: TARGET_FORMAT,
         blend: spec.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-        write_mask: wgpu::ColorWrites::ALL,
+        // Coverage must not leave the picture itself see through.
+        write_mask: if spec.coverage {
+            wgpu::ColorWrites::COLOR
+        } else {
+            wgpu::ColorWrites::ALL
+        },
     })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(spec.label),
@@ -64,6 +71,7 @@ fn build(device: &wgpu::Device, shader: &wgpu::ShaderModule, spec: Spec) -> wgpu
         }),
         multisample: wgpu::MultisampleState {
             count: spec.samples,
+            alpha_to_coverage_enabled: spec.coverage,
             ..Default::default()
         },
         multiview: None,
@@ -155,12 +163,17 @@ impl Pipelines {
             depth_compare: Less,
             blend: false,
             samples: SAMPLES,
+            coverage: false,
             bias: Default::default(),
         };
         let mesh = build(
             device,
             &shader,
-            spec("mesh", &lit, "vs_main", Some("fs_main"), &mesh_buffers),
+            Spec {
+                // Glass lets the background through by covering fewer samples.
+                coverage: true,
+                ..spec("mesh", &lit, "vs_main", Some("fs_main"), &mesh_buffers)
+            },
         );
         let shadow = build(
             device,

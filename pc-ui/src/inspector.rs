@@ -530,6 +530,19 @@ fn material(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
             .add(Slider::new(&mut material.roughness, 0.0..=1.0).text("roughness"))
             .changed();
         changed |= ui
+            .add(Slider::new(&mut material.transmission, 0.0..=1.0).text("glass"))
+            .on_hover_text("see through; shows in path traced pictures")
+            .changed();
+        if material.transmission > 0.0 {
+            changed |= ui
+                .add(Slider::new(&mut material.ior, 1.0..=2.5).text("IOR"))
+                .on_hover_text("how much it bends light: water 1.33, glass 1.5, diamond 2.42")
+                .changed();
+        }
+        changed |= ui
+            .add(Slider::new(&mut material.coat, 0.0..=1.0).text("clear coat"))
+            .changed();
+        changed |= ui
             .add(Slider::new(&mut material.emissive, 0.0..=10.0).text("glow"))
             .changed();
         changed |= ui
@@ -577,6 +590,18 @@ fn light(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
         });
         color(ui, "colour", &mut light.color);
         ui.add(Slider::new(&mut light.intensity, 0.0..=30.0).text("power"));
+        let mut size = light.size();
+        let softness = match light.kind {
+            LightKind::Sun => Slider::new(&mut size, 0.0..=20.0).text("sun size°"),
+            LightKind::Point => Slider::new(&mut size, 0.0..=2.0).text("lamp radius"),
+        };
+        if ui
+            .add(softness)
+            .on_hover_text("larger gives softer shadows (path traced)")
+            .changed()
+        {
+            light.size = Some(size);
+        }
         if light.kind == LightKind::Point {
             ui.add(Slider::new(&mut light.range, 0.5..=100.0).text("range"));
         } else {
@@ -592,6 +617,12 @@ fn camera(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
     };
     section(ui, "Camera", |ui| {
         ui.add(Slider::new(&mut camera.fov, 10.0..=120.0).text("field of view"));
+        ui.add(Slider::new(&mut camera.aperture, 0.0..=0.5).text("blur (aperture)"));
+        if camera.aperture > 0.0 {
+            ui.add(Slider::new(&mut camera.focus, 0.0..=50.0).text("focus m"))
+                .on_hover_text("0 focuses on the middle of the picture");
+        }
+        ui.weak("Depth of field shows in Render (F12).");
     });
     editor.update_node(node.id, "camera", |n| n.kind = NodeKind::Camera(camera));
 }
@@ -826,6 +857,8 @@ fn scene(ui: &mut egui::Ui, editor: &mut Editor) {
         color(ui, "sky", &mut environment.sky_top);
         color(ui, "horizon", &mut environment.sky_horizon);
         ui.add(Slider::new(&mut environment.ambient, 0.0..=2.0).text("ambient light"));
+        ui.add(Slider::new(&mut environment.fog, 0.0..=0.5).text("fog"))
+            .on_hover_text("haze with light shafts (path traced)");
         ui.add(Slider::new(&mut environment.gravity, 0.0..=30.0).text("gravity"));
     });
     if environment != editor.scene().environment || new_name.is_some() {

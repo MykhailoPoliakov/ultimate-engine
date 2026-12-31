@@ -402,21 +402,27 @@ fn gather(
             .material
             .and_then(|m| world.material(m))
             .unwrap_or(&fallback);
+        let mut opacity = 1.0;
         let (color, params) = match options.mode {
             RenderMode::Ids => (
                 linear3(rgb(ID_COLORS[id_color_index(scene, &roots, node.id)].1)),
                 [0.0; 4],
             ),
             RenderMode::Wireframe => ([0.035, 0.04, 0.05], [0.0, 1.0, 0.0, 0.0]),
-            _ => (
-                linear3(material.color),
-                [
-                    material.metallic,
-                    material.roughness,
-                    material.emissive,
-                    material.checker,
-                ],
-            ),
+            _ => {
+                if options.mode == RenderMode::Shaded {
+                    opacity = 1.0 - 0.75 * material.transmission * (1.0 - material.metallic);
+                }
+                (
+                    linear3(material.color),
+                    [
+                        material.metallic,
+                        material.roughness,
+                        material.emissive,
+                        material.checker,
+                    ],
+                )
+            }
         };
         frame
             .batches
@@ -424,7 +430,7 @@ fn gather(
             .or_default()
             .push(Instance {
                 model: matrix.to_cols_array(),
-                color: [color[0], color[1], color[2], 1.0],
+                color: [color[0], color[1], color[2], opacity],
                 params,
             });
         if options.mode == RenderMode::Wireframe {
