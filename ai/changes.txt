@@ -1,3 +1,32 @@
+2026-12-31 - Path traced render engine
+
+- `render::trace`: GPU compute path tracer with a two level BVH (instanced
+  meshes), multiple importance sampling of sun, sphere lamps and emissive
+  meshes, GGX metal/plastic with energy compensation, rough glass with
+  absorption, clear coat, homogeneous fog, depth of field, path regularization
+  against fireflies, a variance guided a-trous denoiser, bloom and ACES/AgX.
+- Materials gained glass (`transmission`, `ior`) and `coat`; lights `size`;
+  cameras `aperture` and `focus`; scenes `fog`. Presets glass, frosted,
+  diamond, mirror, carpaint. glTF keeps the new material properties.
+- CLI: `ult render --mode path` with samples, tone mapping, exposure, bloom,
+  HDR, animated PNG with camera orbit and motion blur. MCP `view` mode `path`.
+- Editor: progressive "Path traced" viewport with gizmo and selection drawn
+  on top; Render window (F12) rendering on a background thread up to 4K;
+  inspector sliders for the new properties. Real time view shows glass see
+  through.
+- DirectX 12 shader compile time cut from 42 s to 16 s by keeping one call
+  site for the light sampling and ray traversal.
+
+Verification: energy conservation (white furnace) for every material, sun and
+lamp brightness against the formulas, light sampling against brute force and
+denoiser error tests on the GPU (NVIDIA, Vulkan and DirectX 12); a planted 10%
+light sampling error makes them fail. Stills, animation, HDR, MCP, the editor
+viewport and the Render window checked as pictures; the editor was driven by
+a temporary offscreen UI test, not clicked by hand. Not verified: AMD, Intel,
+macOS.
+
+----
+
 2026-12-28 - Team work (multiplayer editing)
 
 - New `collab` crate: authoritative server (`ult serve`, `ult-server`, no GPU),

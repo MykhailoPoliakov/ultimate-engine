@@ -54,6 +54,15 @@ agree. The editor shows a posed copy of the scene and never writes it back.
 **Runtime works on a copy.** Play mode and `sim` clone the world, so playing
 never changes the project.
 
+**Two renderers, one scene.** The rasterizer draws the interactive view; the
+path tracer (`render::trace`) makes photorealistic pictures from the same
+`World`. The path tracer is plain compute shaders, so it needs no ray tracing
+hardware. Meshes get a BVH each, cached by asset revision, and a top level tree
+places instances, so editing a transform rebuilds only the top. It keeps one
+call site for light sampling and traversal, because DirectX's FXC compiler
+inlines every call and takes minutes otherwise. Physics tests (furnace,
+analytic light, brute force comparison) guard the shader.
+
 **Team sync sends per-entity changes, not operations.** A change records the
 value it started from (`collab::change`). The server applies it only if that
 value is still current, so nobody's work is overwritten, and clients converge

@@ -1,7 +1,7 @@
 Direction: ../vision.txt. Build tested slices; core never depends on UI,
 renderer, AI or backend. Design notes: architecture.md. History: changes.txt.
 
-STATUS BY VISION PHASE (2026-12-28)
+STATUS BY VISION PHASE (2026-12-31)
 
 1 Foundation      mostly done: workspace, math, window/input, renderer, scene
                   graph, serialization. Components are plain node fields, not
@@ -28,8 +28,14 @@ STATUS BY VISION PHASE (2026-12-28)
                   MCP server, provider-neutral assistant, headless playtest.
                   Missing: image-to-3D, specialised 3D model providers,
                   permission levels.
-Other phases      not started: render farm (7), mobile, path tracing and
-                  relativistic rendering (9).
+9 Rendering       first version done: GPU path tracer (PBR, glass, coat, soft
+                  shadows, area lights, fog, depth of field, motion blur,
+                  denoiser, bloom, HDR), progressive editor viewport, Render
+                  window, CLI and AI access. Missing: textures, hardware ray
+                  tracing, adaptive sampling, tiled rendering for very large
+                  images, remote render workers.
+Other phases      not started: render farm (7), mobile, relativistic
+                  rendering.
 
 NEXT GOALS, in order
 1. Image textures and simple UV unwrapping; texture paths in materials.
@@ -37,14 +43,21 @@ NEXT GOALS, in order
 3. Audio and sound behaviors; `ult build` to package a game.
 4. Skeletons and skinning; glTF animation import; a curve editor.
 5. Backend: version history with restore, several projects per server,
-   asset file transfer (needed once textures exist), built in TLS.
-6. Frustum culling and render statistics once scenes get large.
+   asset file transfer (needed once textures exist), built in TLS, and a
+   render queue that runs the path tracer on a server.
+6. Path tracer: adaptive sampling (stop converged pixels), environment map
+   lighting, tiled renders.
+7. Frustum culling and render statistics once scenes get large.
 
 KNOWN LIMITS
 - Physics colliders for concave moving bodies are convex hulls, and scale
   animation does not resize colliders.
 - `collisions` compares convex shapes, after a bounding box pass.
-- Only one sun casts shadows; up to 16 point lights.
+- Only one sun casts shadows; up to 16 point lights in the real time view (the
+  path tracer has no such limit on lamps).
+- The path tracer's rough glass loses some energy (no multiple scattering
+  compensation), and caustics are noisy.
+- The software (WARP) GPU is too slow for path tracing and renders it wrongly.
 - Folder projects with large Source/ or asset trees are re-read on save.
 - The editor checks for outside changes once a second.
 - The built in assistant has only been tested against a local mock server,
