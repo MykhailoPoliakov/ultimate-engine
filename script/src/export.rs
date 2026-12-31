@@ -9,8 +9,8 @@ use ultimate_engine_core::geometry::{Axis, SdfKind};
 use ultimate_engine_core::material::to_hex;
 use ultimate_engine_core::world::DEFAULT_SMOOTH_ANGLE;
 use ultimate_engine_core::{
-    Behavior, BodyKind, Geometry, LightKind, Material, Modifier, Node, NodeId, NodeKind, Scene,
-    World,
+    Behavior, BodyKind, Emitter, Geometry, Joint, LightKind, Material, Modifier, Node, NodeId,
+    NodeKind, Pin, Scene, World,
 };
 
 use crate::syntax::number;
@@ -179,6 +179,47 @@ fn behavior(b: &Behavior) -> String {
         Behavior::Script { source } => format!("script={}", quote(source)),
         // Written as `key` statements instead.
         Behavior::Animate(_) => String::new(),
+        Behavior::Joint(j) => {
+            let default = Joint::default();
+            let mut out = format!("joint={}", j.joint.name());
+            if !j.to.is_empty() {
+                out += &format!(" to={}", quote(&j.to));
+            }
+            if j.anchor != default.anchor {
+                out += &format!(" anchor={}", vector(j.anchor));
+            }
+            if j.axis != default.axis {
+                out += &format!(" axis={}", vector(j.axis));
+            }
+            if let Some([low, high]) = j.limits {
+                out += &format!(" limits={},{}", n(low), n(high));
+            }
+            for (key, value, normal) in [
+                ("motor", j.motor, default.motor),
+                ("length", j.length, default.length),
+                ("spring", j.stiffness, default.stiffness),
+                ("damping", j.damping, default.damping),
+            ] {
+                if value != normal {
+                    out += &format!(" {key}={}", n(value));
+                }
+            }
+            out
+        }
+        Behavior::Emit(e) => {
+            let mut out = format!(
+                "emit={} life={} speed={} spread={} particle={}",
+                n(e.rate),
+                n(e.life),
+                n(e.speed),
+                n(e.spread),
+                n(e.size)
+            );
+            if e.weight != Emitter::default().weight {
+                out += &format!(" weight={}", n(e.weight));
+            }
+            out
+        }
     }
 }
 
@@ -221,6 +262,10 @@ pub fn traits(node: &Node) -> Vec<String> {
             BodyKind::Dynamic => "dynamic",
             BodyKind::Kinematic => "kinematic",
             BodyKind::None => "none",
+            BodyKind::Cloth => "cloth",
+            BodyKind::Soft => "soft",
+            BodyKind::Rope => "rope",
+            BodyKind::Fluid => "fluid",
         };
         let default = ultimate_engine_core::Body::default();
         out.push(format!("body={kind}"));
@@ -228,10 +273,24 @@ pub fn traits(node: &Node) -> Vec<String> {
             ("mass", body.mass, default.mass),
             ("bounce", body.bounce, default.bounce),
             ("friction", body.friction, default.friction),
+            ("stiffness", body.stiffness, default.stiffness),
+            ("tear", body.tear, default.tear),
+            ("breaks", body.breaks, default.breaks),
         ] {
             if value != normal {
                 out.push(format!("{key}={}", number(value)));
             }
+        }
+        let pin = match body.pin {
+            Pin::None => None,
+            Pin::Top => Some("top"),
+            Pin::Corners => Some("corners"),
+            Pin::Edges => Some("edges"),
+            Pin::Ends => Some("ends"),
+            Pin::Left => Some("left"),
+        };
+        if let Some(pin) = pin {
+            out.push(format!("pin={pin}"));
         }
         if body.sensor {
             out.push("sensor".into());
@@ -409,8 +468,13 @@ pub fn scene(world: &World, scene: &Scene, only: Option<NodeId>) -> String {
             } else {
                 String::new()
             };
+            let wind = if env.wind != [0.0; 3] {
+                format!(" wind={}", vector(Vec3::from(env.wind)))
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "env sky={} horizon={} ambient={} gravity={}{fog}",
+                "env sky={} horizon={} ambient={} gravity={}{fog}{wind}",
                 to_hex(env.sky_top),
                 to_hex(env.sky_horizon),
                 number(env.ambient),

@@ -25,7 +25,8 @@ miniz_oxide = "0.8"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 png = "0.18"
 pollster = "0.4"
-rapier3d = "0.36"
+rapier3d = { version = "0.36", features = ["debug-render"] }
+rayon = "1"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -45,4 +46,7 @@ opt-level = 2
 [profile.dev.package.ultimate-engine-render]
 opt-level = 2
 [profile.dev.package.ultimate-engine-core]
+opt-level = 2
+# Simulating fluids and soft bodies unoptimised is far from real time.
+[profile.dev.package.ultimate-engine-runtime]
 opt-level = 2

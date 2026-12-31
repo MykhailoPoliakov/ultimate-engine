@@ -4,14 +4,24 @@
 //! authored project. It has no window or renderer and can run headless, which
 //! is how tools and AI agents playtest.
 
+mod contact;
+mod debug;
+mod fluid;
+mod fracture;
+mod joints;
+mod particles;
+#[cfg(test)]
+mod physics_tests;
 mod shapes;
+mod soft;
 
 #[cfg(feature = "lua")]
 mod script;
 
+pub use debug::DebugLine;
 pub use shapes::collisions;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::TAU;
 
 use glam::{Mat3, Mat4, Quat, Vec3};
@@ -21,13 +31,16 @@ use rapier3d::prelude::{
     RigidBodyBuilder, RigidBodyHandle,
 };
 use ultimate_engine_core::{
-    Behavior, Body, BodyKind, MeshCache, Node, NodeId, NodeKind, Scene, SceneId, Transform, World,
-    animation,
+    Aabb, Asset, AssetId, Behavior, Body, BodyKind, Command, Geometry, JointKind, Material,
+    MaterialId, MeshCache, Node, NodeId, NodeKind, Scene, SceneId, Transform, World, animation,
 };
 
 /// Simulation step in seconds.
 pub const STEP: f32 = 1.0 / 60.0;
 const EVENT_LIMIT: usize = 200;
+/// Chunks shattering may create in one game.
+const FRAGMENT_LIMIT: usize = 240;
+const PIECES: usize = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -153,6 +166,8 @@ struct Actor {
     radius: f32,
     velocity: Vec3,
     waypoint: usize,
+    /// Impact speed that shatters it; 0 never.
+    breaks: f32,
     #[cfg(feature = "lua")]
     script: Option<usize>,
     alive: bool,
@@ -172,6 +187,13 @@ pub struct Game {
     kill_height: f32,
     cooldown: f32,
     chase_eye: Vec3,
+    deformables: Vec<soft::Deformable>,
+    fluids: Vec<fluid::Fluid>,
+    sprays: Vec<particles::Spray>,
+    /// Contacts with breakable things that already existed last step.
+    touching: HashSet<(ColliderHandle, ColliderHandle)>,
+    fragments: usize,
+    wind: Vec3,
     #[cfg(feature = "lua")]
     scripts: Option<script::Scripts>,
 }
@@ -201,10 +223,17 @@ fn is_motion(b: &Behavior) -> bool {
     )
 }
 
-/// How a node takes part in physics on its own account, if at all.
+/// How a node takes part in rigid physics on its own account, if at all.
 fn role(node: &Node) -> Option<Motion> {
     let kind = node.body.map(|b| b.kind);
-    if has(node, |b| matches!(b, Behavior::Player { .. })) || kind == Some(BodyKind::Dynamic) {
+    if kind.is_some_and(BodyKind::deforms) {
+        return None;
+    }
+    let jointed = has(node, |b| matches!(b, Behavior::Joint(_)));
+    if has(node, |b| matches!(b, Behavior::Player { .. }))
+        || kind == Some(BodyKind::Dynamic)
+        || (jointed && kind != Some(BodyKind::Kinematic))
+    {
         Some(Motion::Dynamic)
     } else if kind == Some(BodyKind::Kinematic) || has(node, is_motion) {
         Some(Motion::Kinematic)
@@ -213,6 +242,113 @@ fn role(node: &Node) -> Option<Motion> {
     } else {
         None
     }
+}
+
+fn deforming(node: &Node) -> Option<Body> {
+    node.body.filter(|b| b.kind.deforms())
+}
+
+/// Runs the physics of a scene and returns the edits that make the result part
+/// of the project, like applying a simulation in Blender: rigid bodies keep
+/// where they came to rest, and cloth, jelly and liquid keep their shape as
+/// still models. Behaviors other than joints do not run. An empty `only`
+/// keeps every node.
+pub fn settle(
+    world: &World,
+    scene: SceneId,
+    seconds: f32,
+    only: &[NodeId],
+) -> Result<Vec<Command>, String> {
+    let mut physical = world.clone();
+    let original = world.scene(scene).ok_or("unknown scene")?;
+    for node in original.nodes() {
+        let mut quiet = node.clone();
+        quiet.behaviors.retain(|b| matches!(b, Behavior::Joint(_)));
+        if let Some(body) = &mut quiet.body {
+            body.breaks = 0.0;
+        }
+        if quiet != *node {
+            physical
+                .apply(Command::PutNode {
+                    scene,
+                    node: Box::new(quiet),
+                })
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let mut game = Game::new(&physical, scene)?;
+    game.run(&Input::default(), (seconds / STEP).round() as u32);
+    let after = game.scene();
+    let wanted = |id: NodeId| {
+        only.is_empty()
+            || only
+                .iter()
+                .any(|&o| o == id || original.ancestors(id).any(|a| a.id == o))
+    };
+    let mut assets = Vec::new();
+    let mut materials = Vec::new();
+    let mut nodes = Vec::new();
+    for node in original.nodes().filter(|n| wanted(n.id)) {
+        let Some(result) = after.get(node.id) else {
+            continue;
+        };
+        if deforming(node).is_some() {
+            let Some(shape) = result.asset().and_then(|a| game.world().asset(a)) else {
+                continue;
+            };
+            if Some(shape.id) == node.asset() {
+                // It could not be simulated, so it stays as it was.
+                continue;
+            }
+            let mut asset = shape.clone();
+            asset.id = AssetId::new();
+            asset.name = world
+                .asset(node.asset().ok_or("soft bodies are meshes")?)
+                .map_or_else(|| node.name.clone(), |a| a.name.clone());
+            let mut still = node.clone();
+            still.kind = NodeKind::Mesh { asset: asset.id };
+            still.transform = result.transform;
+            if let Some(material) = result.material.filter(|_| node.material.is_none()) {
+                still.material = Some(material);
+                if world.material(material).is_none()
+                    && let Some(m) = game.world().material(material)
+                {
+                    materials.push(Command::PutMaterial {
+                        material: Box::new(m.clone()),
+                    });
+                }
+            }
+            // Keeps colliding as the shape it settled into, unless a liquid.
+            still.body = node.body.map(|b| Body {
+                kind: if b.kind == BodyKind::Fluid {
+                    BodyKind::None
+                } else {
+                    BodyKind::Static
+                },
+                ..b
+            });
+            assets.push(Command::PutAsset {
+                asset: Box::new(asset),
+            });
+            nodes.push(still);
+        } else if role(node) == Some(Motion::Dynamic) {
+            let moved = !original
+                .world_matrix(node.id)
+                .abs_diff_eq(after.world_matrix(node.id), 1e-4);
+            if moved {
+                let mut still = node.clone();
+                still.transform = result.transform;
+                nodes.push(still);
+            }
+        }
+    }
+    let mut commands = assets;
+    commands.extend(materials);
+    commands.extend(nodes.into_iter().map(|node| Command::PutNode {
+        scene,
+        node: Box::new(node),
+    }));
+    Ok(commands)
 }
 
 /// Rotation that points -Z from `from` towards `to`.
@@ -249,6 +385,7 @@ impl Game {
         let mut world = world.clone();
         let source = world.scene(scene).ok_or("unknown scene")?;
         let gravity = source.environment.gravity;
+        let wind = Vec3::from(source.environment.wind);
         // Colliders are built where animations start, so nothing jumps.
         if let std::borrow::Cow::Owned(posed) = animation::posed(source, 0.0)
             && let Some(target) = world.scene_mut(scene)
@@ -271,6 +408,12 @@ impl Game {
             kill_height: -20.0,
             cooldown: 0.0,
             chase_eye: Vec3::ZERO,
+            deformables: Vec::new(),
+            fluids: Vec::new(),
+            sprays: Vec::new(),
+            touching: HashSet::new(),
+            fragments: 0,
+            wind,
             #[cfg(feature = "lua")]
             scripts: None,
             world,
@@ -304,6 +447,7 @@ impl Game {
             radius: 0.0,
             velocity: Vec3::ZERO,
             waypoint: 0,
+            breaks: node.body.map_or(0.0, |b| b.breaks),
             #[cfg(feature = "lua")]
             script: None,
             alive: true,
@@ -333,7 +477,7 @@ impl Game {
                 .ancestors(id)
                 .find_map(|n| n.body)
                 .is_some_and(|b| b.kind == BodyKind::None);
-            if disabled || !scene.is_visible(id) {
+            if disabled || !scene.is_visible(id) || deforming(node).is_some() {
                 continue;
             }
             let asset = asset.clone();
@@ -403,7 +547,8 @@ impl Game {
             let builder = if is_player {
                 builder.lock_rotations().ccd_enabled(true).can_sleep(false)
             } else {
-                builder
+                // Keeps fast things from passing through thin walls.
+                builder.ccd_enabled(actor.motion == Motion::Dynamic)
             };
             // Total mass is what the author asked for, however many parts.
             let count = colliders.len() as f32;
@@ -455,6 +600,226 @@ impl Game {
                     self.events.push_back(Event { time: 0.0, text });
                 }
             }
+        }
+        self.build_joints(&scene);
+        self.build_deformables(&scene, &mut cache);
+        self.build_sprays(&scene);
+    }
+
+    fn build_joints(&mut self, scene: &Scene) {
+        let mut joints = Vec::new();
+        for (i, actor) in self.actors.iter().enumerate() {
+            for behavior in &actor.behaviors {
+                if let Behavior::Joint(joint) = behavior {
+                    joints.push((i, joint.clone()));
+                }
+            }
+        }
+        for (i, joint) in joints {
+            let Some(body) = self.actors[i].body else {
+                let name = scene.get(self.actors[i].node).map_or("", |n| &n.name);
+                self.log(format!("{name}: a joint needs a mesh to move"));
+                continue;
+            };
+            let (other, other_origin) = if joint.to.is_empty() {
+                // Placed at the pivot so debug views draw nothing stray.
+                let actor = &self.actors[i];
+                let hold = actor.start_position + actor.start_rotation * joint.anchor;
+                let fixed = self
+                    .physics
+                    .insert_body(RigidBodyBuilder::fixed().translation(hold));
+                (fixed, None)
+            } else {
+                let Some(target) = scene.find(&joint.to) else {
+                    self.log(format!("no node named '{}' to joint", joint.to));
+                    continue;
+                };
+                let origin = scene.world_position(target.id);
+                let existing = self
+                    .index
+                    .get(&target.id)
+                    .and_then(|&t| self.actors[t].body);
+                // An empty group can hold things up: give it a fixed body.
+                let handle = existing.unwrap_or_else(|| {
+                    let pose = pose(scene, target.id);
+                    self.physics
+                        .insert_body(RigidBodyBuilder::fixed().pose(pose))
+                });
+                (handle, Some(origin))
+            };
+            if other == body {
+                self.log("a joint cannot connect a body to itself".to_owned());
+                continue;
+            }
+            let ends = joints::Ends {
+                other: self
+                    .physics
+                    .bodies
+                    .get(other)
+                    .map_or(Pose::IDENTITY, |b| *b.position()),
+                this: self
+                    .physics
+                    .bodies
+                    .get(body)
+                    .map_or(Pose::IDENTITY, |b| *b.position()),
+                other_origin,
+            };
+            let data = joints::build(&joint, &ends);
+            self.physics.insert_impulse_joint(other, body, data);
+            if joint.joint == JointKind::Hinge
+                && joint.motor != 0.0
+                && let Some(b) = self.physics.bodies.get_mut(body)
+            {
+                b.wake_up(true);
+            }
+        }
+    }
+
+    /// Adds a shape of the game's own and returns its id.
+    fn add_asset(&mut self, name: &str, geometry: Geometry, smooth_angle: f32) -> Option<AssetId> {
+        let mut asset = Asset::new(name, geometry);
+        asset.smooth_angle = smooth_angle;
+        let id = asset.id;
+        match self.world.apply(Command::PutAsset {
+            asset: Box::new(asset),
+        }) {
+            Ok(_) => Some(id),
+            Err(e) => {
+                self.log(format!("{name}: {e}"));
+                None
+            }
+        }
+    }
+
+    fn put_node(&mut self, node: Node) {
+        let command = Command::PutNode {
+            scene: self.scene,
+            node: Box::new(node),
+        };
+        if let Err(e) = self.world.apply(command) {
+            self.log(e.to_string());
+        }
+    }
+
+    fn build_deformables(&mut self, scene: &Scene, cache: &mut MeshCache) {
+        for node in scene.nodes().filter(|n| scene.is_visible(n.id)) {
+            let Some(body) = deforming(node) else {
+                continue;
+            };
+            let Some(asset) = node.asset().and_then(|a| self.world.asset(a)).cloned() else {
+                continue;
+            };
+            let name = node.name.clone();
+            let matrix = scene.world_matrix(node.id);
+            // The shape is kept in world space from now on.
+            let parent = node
+                .parent
+                .map_or(Mat4::IDENTITY, |p| scene.world_matrix(p));
+            let mut shown = node.clone();
+            shown.transform = Transform::from_matrix(parent.inverse());
+            let shown_id = AssetId::new();
+            let geometry = if body.kind == BodyKind::Fluid {
+                let (points, _) = soft::welded(&asset, matrix, cache);
+                let (scale, rotation, position) = shapes::world_parts(scene, node.id);
+                let shape = shapes::shape_of(&asset, scale, true, cache);
+                let pose = Pose::from_parts(position + rotation * shape.offset, rotation);
+                let inside = |p: Vec3| shape.shape.contains_point(&pose, p);
+                match fluid::Fluid::new(
+                    node.id,
+                    shown_id,
+                    Aabb::from_points(points.iter().copied()),
+                    inside,
+                ) {
+                    Ok(fluid) => {
+                        let mesh = fluid.surface();
+                        self.fluids.push(fluid);
+                        if shown.material.is_none() {
+                            shown.material = self.water();
+                        }
+                        Ok((Geometry::Mesh { mesh }, 180.0))
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                let source = soft::Source {
+                    node: node.id,
+                    asset: &asset,
+                    world: matrix,
+                    body,
+                };
+                soft::build(&mut self.physics, &source, shown_id, cache).map(|built| {
+                    let smooth = built.deformable.smooth_angle();
+                    self.deformables.push(built.deformable);
+                    (built.geometry, smooth)
+                })
+            };
+            match geometry {
+                Ok((geometry, smooth_angle)) => {
+                    let mut own = Asset::new(&name, geometry);
+                    own.id = shown_id;
+                    own.smooth_angle = smooth_angle;
+                    if let Err(e) = self.world.apply(Command::PutAsset {
+                        asset: Box::new(own),
+                    }) {
+                        self.log(format!("{name}: {e}"));
+                        continue;
+                    }
+                    shown.kind = NodeKind::Mesh { asset: shown_id };
+                    self.put_node(shown);
+                }
+                Err(e) => self.log(format!("{name}: {e}")),
+            }
+        }
+    }
+
+    /// The material liquids take when the node has none.
+    fn water(&mut self) -> Option<MaterialId> {
+        if let Some(found) = self.world.materials().find(|m| m.name == "liquid") {
+            return Some(found.id);
+        }
+        let mut water = Material::new("liquid", [0.62, 0.82, 0.95]);
+        water.roughness = 0.02;
+        water.transmission = 0.92;
+        water.ior = 1.33;
+        let id = water.id;
+        self.world
+            .apply(Command::PutMaterial {
+                material: Box::new(water),
+            })
+            .ok()
+            .map(|_| id)
+    }
+
+    fn build_sprays(&mut self, scene: &Scene) {
+        for node in scene.nodes() {
+            let Some(&Behavior::Emit(settings)) = node.behavior("emit") else {
+                continue;
+            };
+            let sphere = Geometry::Sphere {
+                radius: settings.size,
+            };
+            let Some(asset) = self.add_asset("particle", sphere, 180.0) else {
+                continue;
+            };
+            let mut pool = Vec::new();
+            for i in 0..settings.capacity() {
+                let Some(current) = self.world.scene(self.scene) else {
+                    break;
+                };
+                let id = current.next_id();
+                let mut particle =
+                    Node::new(id, format!("{}_p{i}", node.name), NodeKind::Mesh { asset });
+                particle.material = node.material;
+                particle.visible = false;
+                particle.body = Some(Body {
+                    kind: BodyKind::None,
+                    ..Body::default()
+                });
+                self.put_node(particle);
+                pool.push(id);
+            }
+            self.sprays
+                .push(particles::Spray::new(node.id, settings, pool));
         }
     }
 
@@ -621,16 +986,36 @@ impl Game {
     pub fn update(&mut self, input: Input, elapsed: f32) {
         self.pending_pressed |= input.pressed;
         self.accumulator = (self.accumulator + elapsed.max(0.0)).min(0.25);
+        let mut advanced = false;
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
             let mut step_input = input;
             step_input.pressed = std::mem::take(&mut self.pending_pressed);
-            self.tick(&step_input);
+            self.advance(&step_input);
+            advanced = true;
+        }
+        if advanced {
+            self.reshape();
         }
     }
 
     /// Runs exactly one simulation step.
     pub fn tick(&mut self, input: &Input) {
+        self.run(input, 1);
+    }
+
+    /// Runs `steps` steps with the same keys held, then updates the shapes of
+    /// soft bodies and liquids once.
+    pub fn run(&mut self, input: &Input, steps: u32) {
+        let mut input = *input;
+        for _ in 0..steps {
+            self.advance(&input);
+            input.clear_pressed();
+        }
+        self.reshape();
+    }
+
+    fn advance(&mut self, input: &Input) {
         self.status.time += STEP;
         self.cooldown = (self.cooldown - STEP).max(0.0);
         let before: Vec<Vec3> = {
@@ -667,6 +1052,17 @@ impl Game {
             }
         }
         self.drive_player(input);
+        if self.wind != Vec3::ZERO {
+            for deformable in &self.deformables {
+                deformable.blow(&mut self.physics, self.wind, self.status.time, STEP);
+            }
+        }
+        let speeds: HashMap<RigidBodyHandle, Vec3> = self
+            .physics
+            .bodies
+            .iter()
+            .map(|(h, b)| (h, b.linvel()))
+            .collect();
         self.physics.step();
 
         for i in 0..self.actors.len() {
@@ -690,6 +1086,11 @@ impl Game {
                 }
             }
         }
+        self.shatter(&speeds);
+        for fluid in &mut self.fluids {
+            fluid.step(&mut self.physics, STEP, self.kill_height);
+        }
+        self.spray();
         self.triggers();
         if let Some(player) = self.player {
             let target = self.scene_ref().world_position(self.actors[player].node);
@@ -899,9 +1300,261 @@ impl Game {
         }
     }
 
+    /// Shows the soft bodies and liquids as they are now.
+    fn reshape(&mut self) {
+        for deformable in &self.deformables {
+            if let Some(geometry) = deformable.geometry(&self.physics) {
+                self.world.set_geometry(deformable.asset, geometry);
+            }
+        }
+        for fluid in &self.fluids {
+            let mesh = fluid.surface();
+            let empty = mesh.faces.is_empty();
+            self.world
+                .set_geometry(fluid.asset, Geometry::Mesh { mesh });
+            if let Some(node) = self
+                .world
+                .scene_mut(self.scene)
+                .and_then(|s| s.get_mut(fluid.node))
+            {
+                node.visible = !empty;
+            }
+        }
+    }
+
+    fn spray(&mut self) {
+        if self.sprays.is_empty() {
+            return;
+        }
+        let mut states = Vec::new();
+        for spray in &mut self.sprays {
+            let scene = self.world.scene(self.scene).expect("checked in new");
+            let source = scene.is_visible(spray.source).then(|| {
+                let (_, rotation, position) = shapes::world_parts(scene, spray.source);
+                (position, rotation)
+            });
+            spray.step(&self.physics, source, self.wind, STEP);
+            states.extend(spray.states());
+        }
+        if let Some(scene) = self.world.scene_mut(self.scene) {
+            for (id, state) in states {
+                let Some(node) = scene.get_mut(id) else {
+                    continue;
+                };
+                node.visible = state.is_some();
+                if let Some((position, scale)) = state {
+                    node.transform.position = position;
+                    node.transform.scale = Vec3::splat(scale.max(0.05));
+                }
+            }
+        }
+    }
+
+    /// Breaks things that were just hit hard enough. `speeds` are the body
+    /// velocities before the step.
+    fn shatter(&mut self, speeds: &HashMap<RigidBodyHandle, Vec3>) {
+        let speed_of = |body: Option<RigidBodyHandle>| {
+            body.and_then(|b| speeds.get(&b).copied())
+                .unwrap_or(Vec3::ZERO)
+        };
+        let mut now = HashSet::new();
+        let mut broken = Vec::new();
+        for (i, actor) in self.actors.iter().enumerate() {
+            if actor.breaks <= 0.0 || !actor.alive {
+                continue;
+            }
+            for &collider in &actor.colliders {
+                for pair in self.physics.contact_pairs_with(collider) {
+                    if !pair.has_any_active_contact() {
+                        continue;
+                    }
+                    let key = (pair.collider1, pair.collider2);
+                    now.insert(key);
+                    if self.touching.contains(&key) {
+                        continue;
+                    }
+                    let other = if pair.collider1 == collider {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    };
+                    let mover = self.physics.colliders.get(other).and_then(|c| c.parent());
+                    let speed = (speed_of(mover) - speed_of(actor.body)).length();
+                    if speed > actor.breaks && !broken.iter().any(|&(b, _, _)| b == i) {
+                        let point = self
+                            .physics
+                            .colliders
+                            .get(other)
+                            .map_or(Vec3::ZERO, |c| c.translation());
+                        broken.push((i, point, mover));
+                    }
+                }
+            }
+        }
+        self.touching = now;
+        for (i, impact, mover) in broken {
+            if self.break_apart(i, impact, speeds)
+                && let Some(mover) = mover
+                && let Some(velocity) = speeds.get(&mover)
+                && let Some(body) = self.physics.bodies.get_mut(mover)
+                && body.is_dynamic()
+            {
+                // Whatever broke it carries on, a little slower.
+                body.set_linvel(*velocity * 0.75, true);
+            }
+        }
+    }
+
+    /// Replaces a mesh body with its Voronoi pieces.
+    fn break_apart(
+        &mut self,
+        i: usize,
+        impact: Vec3,
+        speeds: &HashMap<RigidBodyHandle, Vec3>,
+    ) -> bool {
+        let id = self.actors[i].node;
+        let scene = self.world.scene(self.scene).expect("checked in new");
+        let Some(node) = scene.get(id).cloned() else {
+            return false;
+        };
+        let Some(asset) = node.asset().and_then(|a| self.world.asset(a)).cloned() else {
+            return false;
+        };
+        if self.fragments + PIECES > FRAGMENT_LIMIT {
+            return false;
+        }
+        let (scale, rotation, position) = shapes::world_parts(scene, id);
+        let solid = match &asset.geometry {
+            Geometry::Box { size, .. } if asset.modifiers.is_empty() => {
+                fracture::cuboid(*size * scale.abs() * 0.5)
+            }
+            _ => {
+                let mut cache = MeshCache::default();
+                let points: Vec<Vec3> = cache
+                    .get(&asset, 1)
+                    .positions
+                    .iter()
+                    .map(|&p| p * scale)
+                    .collect();
+                let (hull, triangles) = rapier3d::parry::transformation::convex_hull(&points);
+                triangles
+                    .iter()
+                    .map(|t| t.map(|v| hull[v as usize]).to_vec())
+                    .collect()
+            }
+        };
+        let (volume, _) = fracture::measure(&solid);
+        let local = rotation.inverse() * (impact - position);
+        let cells = fracture::shatter(&solid, PIECES, local, id.0 ^ 0x5851_F42D_4C95_7F2D);
+        if cells.len() < 2 || volume <= 0.0 {
+            return false;
+        }
+        let body = self.actors[i].body;
+        let (linear, angular) = body
+            .and_then(|b| self.physics.bodies.get(b))
+            .map(|b| {
+                let linear = speeds
+                    .get(&body.expect("just looked up"))
+                    .copied()
+                    .unwrap_or(b.linvel());
+                (linear, b.angvel())
+            })
+            .unwrap_or_default();
+        let authored = node.body.unwrap_or_default();
+        self.remove(i);
+        if let Some(body) = self.actors[i].body.take() {
+            self.physics.remove_body(body);
+        }
+        let count = cells.len();
+        for (n, cell) in cells.into_iter().enumerate() {
+            let (part, center) = fracture::measure(&cell);
+            let mesh = fracture::mesh(&cell, center);
+            let points = mesh.positions.clone();
+            let Some(hull) = ColliderBuilder::convex_hull(&points) else {
+                continue;
+            };
+            let name = format!("{}_piece{}", node.name, n + 1);
+            let Some(shape) = self.add_asset(&name, Geometry::Mesh { mesh }, 30.0) else {
+                continue;
+            };
+            let Some(current) = self.world.scene(self.scene) else {
+                break;
+            };
+            let id = current.next_id();
+            let at = position + rotation * center;
+            let mut piece = Node::new(id, name, NodeKind::Mesh { asset: shape });
+            piece.material = node.material;
+            piece.body = Some(Body {
+                kind: BodyKind::Dynamic,
+                breaks: 0.0,
+                ..authored
+            });
+            piece.transform = Transform::from_matrix(Mat4::from_rotation_translation(rotation, at));
+            self.put_node(piece);
+
+            let away = (at - impact).normalize_or(Vec3::Y);
+            let velocity = linear + angular.cross(at - position) + away * 0.6;
+            let handle = self.physics.insert_body(
+                RigidBodyBuilder::dynamic()
+                    .pose(Pose::from_parts(at, rotation))
+                    .linvel(velocity)
+                    .angvel(angular)
+                    .ccd_enabled(true),
+            );
+            let mut hull = hull
+                .friction(authored.friction)
+                .restitution(authored.bounce)
+                .user_data(u128::from(id.0));
+            if authored.mass > 0.0 {
+                hull = hull.mass(authored.mass * part / volume);
+            }
+            let collider = self.physics.insert_collider(hull, Some(handle));
+            self.actors.push(Actor {
+                node: id,
+                motion: Motion::Dynamic,
+                body: Some(handle),
+                colliders: vec![collider],
+                behaviors: Vec::new(),
+                start: Transform::default(),
+                start_position: at,
+                start_rotation: rotation,
+                scale: Vec3::ONE,
+                bottom: 0.0,
+                radius: 0.0,
+                velocity: Vec3::ZERO,
+                waypoint: 0,
+                breaks: 0.0,
+                #[cfg(feature = "lua")]
+                script: None,
+                alive: true,
+            });
+            self.index.insert(id, self.actors.len() - 1);
+            self.fragments += 1;
+        }
+        self.log(format!("{} shattered into {count} pieces", node.name));
+        true
+    }
+
     /// The simulated world; node transforms and visibility change as it runs.
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    /// Outlines of colliders, joints and contacts, for debugging.
+    pub fn debug_lines(&self) -> Vec<DebugLine> {
+        debug::lines(&self.physics)
+    }
+
+    /// Particles of emitters alive now.
+    pub fn particles(&self) -> usize {
+        self.sprays.iter().map(particles::Spray::alive).sum()
+    }
+
+    /// Where the liquid is.
+    pub fn liquid(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.fluids
+            .iter()
+            .flat_map(|f| f.positions().iter().copied())
     }
 
     pub fn scene(&self) -> &Scene {
@@ -973,10 +1626,8 @@ pub fn playtest(game: &mut Game, plan: &[(Vec<Key>, f32)]) {
             input.set(key, keys.contains(&key));
         }
         let steps = (seconds.clamp(0.0, 600.0) / STEP).round() as u32;
-        for _ in 0..steps {
-            game.tick(&input);
-            input.clear_pressed();
-        }
+        game.run(&input, steps);
+        input.clear_pressed();
     }
 }
 

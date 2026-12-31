@@ -144,6 +144,15 @@ impl World {
         self.assets.values()
     }
 
+    /// Replaces a shape without recording how to undo it, for simulations
+    /// that reshape their own copy of the project every step.
+    pub fn set_geometry(&mut self, id: AssetId, geometry: Geometry) {
+        if let Some(asset) = self.assets.get_mut(&id) {
+            asset.geometry = geometry;
+            asset.revision = next_revision();
+        }
+    }
+
     /// An existing asset with the same shape, so identical models are shared.
     pub fn find_shape(
         &self,

@@ -49,10 +49,11 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "from": { "enum": ["iso", "persp", "front", "back", "left", "right", "top", "camera"] },
-                    "mode": { "enum": ["shaded", "path", "ids", "wire", "normals"], "description": "ids colours each object and names the colours; path is photorealistic (slower)" },
+                    "mode": { "enum": ["shaded", "path", "ids", "wire", "normals", "physics"], "description": "ids colours each object and names the colours; path is photorealistic (slower); physics outlines colliders and joints" },
                     "target": { "type": "string", "description": "node or tag to frame" },
                     "size": { "type": "integer", "description": "width in pixels, default 512" },
                     "time": { "type": "number", "description": "seconds into the animations" },
+                    "sim": { "type": "number", "description": "play physics this many seconds first" },
                     "samples": { "type": "integer", "description": "path mode quality, default 64" }
                 }
             }
@@ -197,12 +198,13 @@ impl Server {
                     .unwrap_or(512)
                     .clamp(64, 1600) as u32;
                 let traced = string("mode") == Some("path");
+                let physics = string("mode") == Some("physics");
                 let mode = match string("mode") {
-                    Some("path") | None => RenderMode::Shaded,
-                    Some(m) => {
-                        RenderMode::parse(m).ok_or("mode is shaded, path, ids, wire or normals")?
-                    }
+                    Some("path" | "physics") | None => RenderMode::Shaded,
+                    Some(m) => RenderMode::parse(m)
+                        .ok_or("mode is shaded, path, ids, wire, normals or physics")?,
                 };
+                let number = |key: &str| arguments.get(key).and_then(Value::as_f64);
                 let samples = arguments
                     .get("samples")
                     .and_then(Value::as_u64)
@@ -214,11 +216,10 @@ impl Server {
                     target: string("target").map(str::to_owned),
                     width,
                     height: width * 3 / 4,
-                    time: arguments
-                        .get("time")
-                        .and_then(Value::as_f64)
-                        .map(|t| t as f32),
+                    time: number("time").map(|t| t as f32),
                     trace: traced.then(|| (samples, TraceSettings::default())),
+                    sim: number("sim").map(|t| t as f32),
+                    physics,
                 };
                 let (image, legend) = self.preview.capture(&self.session, &shot)?;
                 let mut content = vec![json!({

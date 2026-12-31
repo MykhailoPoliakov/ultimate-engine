@@ -437,6 +437,52 @@ impl EditorApp {
                 }
             }
         });
+        ui.menu_button("Physics", |ui| {
+            for (label, statement, height) in [
+                ("Falling box", "box body=dynamic", 2.0),
+                ("Cloth", "plane cloth size=2,2 body=cloth mat=red", 1.5),
+                (
+                    "Curtain",
+                    "plane curtain size=2,2 rot=90,0,0 body=cloth pin=top mat=blue",
+                    1.8,
+                ),
+                (
+                    "Jelly",
+                    "box jelly size=0.7,0.7,0.7 bevel=0.15 body=soft mat=green",
+                    1.5,
+                ),
+                (
+                    "Cable",
+                    "tube cable path=-1,0,0|0,0,0|1,0,0 r=0.04 body=rope pin=ends",
+                    2.0,
+                ),
+                (
+                    "Water",
+                    "box water size=0.8,0.6,0.8 body=fluid mat=water",
+                    1.0,
+                ),
+                (
+                    "Fountain",
+                    "cylinder fountain r=0.1 h=0.2 emit=120 life=1.5 speed=4 mat=water",
+                    0.1,
+                ),
+                (
+                    "Sparks",
+                    "sphere sparks r=0.05 emit=60 life=0.8 speed=3 spread=60 particle=0.015 mat=glow",
+                    1.0,
+                ),
+                (
+                    "Breakable glass",
+                    "box pane size=1.6,1.6,0.05 breaks=4 mat=glass",
+                    0.8,
+                ),
+            ] {
+                if ui.button(label).clicked() {
+                    self.add(statement, height);
+                    ui.close();
+                }
+            }
+        });
         ui.separator();
         if ui.button("☀ Sun").clicked() {
             self.add("light sun type=sun dir=-0.4,-1,-0.5", 4.0);
@@ -615,6 +661,8 @@ impl EditorApp {
                 } else {
                     ui.checkbox(&mut self.viewport.grid, "Grid");
                 }
+                ui.checkbox(&mut self.viewport.show_physics, "Physics")
+                    .on_hover_text("outline colliders and joints");
                 if ui.button("Render").on_hover_text("F12").clicked() {
                     self.render.open = true;
                 }

@@ -7,8 +7,8 @@ use glam::{Vec2, Vec3};
 use ultimate_engine_core::animation::Playback;
 use ultimate_engine_core::geometry::{Axis, SdfKind, SdfShape};
 use ultimate_engine_core::{
-    Behavior, Body, BodyKind, Command, Geometry, LightKind, Material, MaterialId, Modifier, Node,
-    NodeId, NodeKind,
+    Behavior, Body, BodyKind, Command, Emitter, Geometry, Joint, JointKind, LightKind, Material,
+    MaterialId, Modifier, Node, NodeId, NodeKind, Pin,
 };
 
 use crate::editor::Editor;
@@ -636,6 +636,10 @@ fn physics(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
             Some(BodyKind::Dynamic) => "dynamic",
             Some(BodyKind::Kinematic) => "kinematic",
             Some(BodyKind::None) => "no collision",
+            Some(BodyKind::Cloth) => "cloth",
+            Some(BodyKind::Soft) => "soft jelly",
+            Some(BodyKind::Rope) => "rope (tubes)",
+            Some(BodyKind::Fluid) => "liquid",
         };
         let mut kind = body.map(|b| b.kind);
         egui::ComboBox::from_id_salt("body")
@@ -646,6 +650,10 @@ fn physics(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
                     Some(BodyKind::Static),
                     Some(BodyKind::Dynamic),
                     Some(BodyKind::Kinematic),
+                    Some(BodyKind::Cloth),
+                    Some(BodyKind::Soft),
+                    Some(BodyKind::Rope),
+                    Some(BodyKind::Fluid),
                     Some(BodyKind::None),
                 ] {
                     ui.selectable_value(&mut kind, option, label(option));
@@ -655,15 +663,102 @@ fn physics(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
             kind,
             ..body.unwrap_or_default()
         });
-        if let Some(body) = &mut body {
-            number(ui, "mass (0 = auto)", &mut body.mass, 0.1);
-            body.mass = body.mass.max(0.0);
-            ui.add(Slider::new(&mut body.bounce, 0.0..=1.0).text("bounce"));
-            ui.add(Slider::new(&mut body.friction, 0.0..=2.0).text("friction"));
-            ui.checkbox(&mut body.sensor, "sensor (no blocking)");
+        let Some(body) = &mut body else { return };
+        match body.kind {
+            BodyKind::Fluid => {
+                ui.weak("Fills the shape; keep it inside solid walls.");
+            }
+            BodyKind::None => {}
+            kind => {
+                number(ui, "mass (0 = auto)", &mut body.mass, 0.1);
+                body.mass = body.mass.max(0.0);
+                ui.add(Slider::new(&mut body.friction, 0.0..=2.0).text("friction"));
+                if kind.deforms() {
+                    ui.add(Slider::new(&mut body.stiffness, 0.0..=1.0).text("stiffness"));
+                    ui.add(Slider::new(&mut body.tear, 0.0..=2.0).text("tears at stretch"))
+                        .on_hover_text("0 never tears; 0.5 rips when stretched by half");
+                    egui::ComboBox::from_label("pinned")
+                        .selected_text(format!("{:?}", body.pin).to_lowercase())
+                        .show_ui(ui, |ui| {
+                            for pin in [
+                                Pin::None,
+                                Pin::Top,
+                                Pin::Left,
+                                Pin::Corners,
+                                Pin::Edges,
+                                Pin::Ends,
+                            ] {
+                                let name = format!("{pin:?}").to_lowercase();
+                                ui.selectable_value(&mut body.pin, pin, name);
+                            }
+                        });
+                } else {
+                    ui.add(Slider::new(&mut body.bounce, 0.0..=1.0).text("bounce"));
+                    ui.checkbox(&mut body.sensor, "sensor (no blocking)");
+                    number(ui, "shatters above m/s (0 = never)", &mut body.breaks, 0.1);
+                    body.breaks = body.breaks.max(0.0);
+                }
+            }
         }
     });
     editor.update_node(node.id, "physics", |n| n.body = body);
+}
+
+fn joint_fields(ui: &mut egui::Ui, editor: &Editor, me: NodeId, joint: &mut Joint) {
+    egui::ComboBox::from_id_salt("joint")
+        .selected_text(joint.joint.name())
+        .show_ui(ui, |ui| {
+            for kind in JointKind::ALL {
+                ui.selectable_value(&mut joint.joint, kind, kind.name());
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.label("to");
+        egui::ComboBox::from_id_salt("to")
+            .selected_text(if joint.to.is_empty() {
+                "the world"
+            } else {
+                joint.to.as_str()
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut joint.to, String::new(), "the world");
+                for n in editor.scene().nodes().filter(|n| n.id != me) {
+                    ui.selectable_value(&mut joint.to, n.name.clone(), &n.name);
+                }
+            });
+    });
+    ui.weak("anchor (from the node)");
+    vector(ui, &mut joint.anchor, 0.02);
+    if matches!(joint.joint, JointKind::Hinge | JointKind::Slider) {
+        ui.weak("axis");
+        vector(ui, &mut joint.axis, 0.05);
+        if joint.axis.length_squared() < 1e-6 {
+            joint.axis = Vec3::Y;
+        }
+        let mut limited = joint.limits.is_some();
+        ui.checkbox(&mut limited, "limits");
+        let mut limits = joint.limits.unwrap_or(match joint.joint {
+            JointKind::Hinge => [-90.0, 90.0],
+            _ => [-1.0, 1.0],
+        });
+        if limited {
+            number(ui, "from", &mut limits[0], 0.5);
+            number(ui, "to", &mut limits[1], 0.5);
+            limits[1] = limits[1].max(limits[0]);
+        }
+        joint.limits = limited.then_some(limits);
+        number(ui, "motor speed (0 = free)", &mut joint.motor, 0.5);
+    }
+    if matches!(joint.joint, JointKind::Rope | JointKind::Spring) {
+        number(ui, "length (0 = as placed)", &mut joint.length, 0.02);
+        joint.length = joint.length.max(0.0);
+    }
+    if joint.joint == JointKind::Spring {
+        number(ui, "stiffness", &mut joint.stiffness, 1.0);
+        number(ui, "damping", &mut joint.damping, 0.1);
+        joint.stiffness = joint.stiffness.max(0.0);
+        joint.damping = joint.damping.max(0.0);
+    }
 }
 
 fn node_picker(ui: &mut egui::Ui, editor: &Editor, me: NodeId, target: &mut String) {
@@ -733,6 +828,17 @@ fn behavior_fields(ui: &mut egui::Ui, editor: &Editor, node: &Node, b: &mut Beha
             });
             ui.checkbox(&mut animation.linear, "constant speed (no easing)");
         }
+        Behavior::Joint(joint) => joint_fields(ui, editor, node.id, joint),
+        Behavior::Emit(e) => {
+            ui.add(Slider::new(&mut e.rate, 0.0..=300.0).text("per second"));
+            ui.add(Slider::new(&mut e.life, 0.1..=10.0).text("life s"));
+            ui.add(Slider::new(&mut e.speed, 0.0..=15.0).text("speed"));
+            ui.add(Slider::new(&mut e.spread, 0.0..=180.0).text("spread°"));
+            ui.add(Slider::new(&mut e.size, 0.005..=0.3).text("particle size"));
+            ui.add(Slider::new(&mut e.weight, -1.0..=2.0).text("weight"))
+                .on_hover_text("1 falls like water, 0 floats, below 0 rises like smoke");
+            ui.weak("sprays along the node's up axis");
+        }
         Behavior::Script { source } => {
             ui.add(
                 egui::TextEdit::multiline(source)
@@ -799,6 +905,8 @@ fn behaviors(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
                     offset: Vec3::new(0.0, 4.0, 8.0),
                 },
                 Behavior::LookAt { target: other },
+                Behavior::Joint(Joint::default()),
+                Behavior::Emit(Emitter::default()),
                 Behavior::Script {
                     source: "function update(self, dt)\n  self.ry = self.ry + 90 * dt\nend".into(),
                 },
@@ -860,6 +968,10 @@ fn scene(ui: &mut egui::Ui, editor: &mut Editor) {
         ui.add(Slider::new(&mut environment.fog, 0.0..=0.5).text("fog"))
             .on_hover_text("haze with light shafts (path traced)");
         ui.add(Slider::new(&mut environment.gravity, 0.0..=30.0).text("gravity"));
+        ui.weak("wind (m/s, moves cloth and particles)");
+        let mut wind = Vec3::from(environment.wind);
+        vector(ui, &mut wind, 0.1);
+        environment.wind = wind.to_array();
     });
     if environment != editor.scene().environment || new_name.is_some() {
         let result = editor.apply_merged(

@@ -147,10 +147,12 @@ fn size(options: &Options) -> Result<(u32, u32), String> {
 fn render(session: &Session, options: &Options) -> Result<String, String> {
     let mode_name = options.get("mode").unwrap_or("shaded");
     let traced = matches!(mode_name, "path" | "traced" | "render");
-    let mode = if traced {
+    let physics = mode_name == "physics";
+    let mode = if traced || physics {
         RenderMode::Shaded
     } else {
-        RenderMode::parse(mode_name).ok_or("--mode is shaded, path, ids, wire or normals")?
+        RenderMode::parse(mode_name)
+            .ok_or("--mode is shaded, path, ids, wire, normals or physics")?
     };
     let trace = if traced {
         let defaults = TraceSettings::default();
@@ -190,6 +192,11 @@ fn render(session: &Session, options: &Options) -> Result<String, String> {
             .map(|_| number(options, "time", 0.0))
             .transpose()?,
         trace,
+        sim: options
+            .get("sim")
+            .map(|_| number(options, "sim", 0.0))
+            .transpose()?,
+        physics,
     };
     let out = options.get("out").unwrap_or("render.png");
     let extension = Path::new(out)
@@ -309,7 +316,7 @@ fn execute(command: &str, args: &[String]) -> Result<String, String> {
             options.check(&[
                 "scene", "out", "from", "mode", "size", "target", "time", "samples", "bounces",
                 "denoise", "exposure", "tonemap", "bloom", "clamp", "caustics", "frames", "fps",
-                "orbit", "blur",
+                "orbit", "blur", "sim",
             ])?;
             let opened = open(word(0, "project")?, &options)?;
             render(&opened.session, &options)

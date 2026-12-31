@@ -11,6 +11,7 @@ pub struct Pipelines {
     pub grid: wgpu::RenderPipeline,
     pub lines: wgpu::RenderPipeline,
     pub overlay: wgpu::RenderPipeline,
+    pub xray: wgpu::RenderPipeline,
     pub globals_layout: wgpu::BindGroupLayout,
     pub shadow_layout: wgpu::BindGroupLayout,
 }
@@ -227,6 +228,17 @@ impl Pipelines {
                 ..spec("overlay", &plain, "vs_line", Some("fs_line"), &line_buffers)
             },
         );
+        let xray = build(
+            device,
+            &shader,
+            Spec {
+                topology: LineList,
+                depth_write: false,
+                depth_compare: Always,
+                blend: true,
+                ..spec("xray", &plain, "vs_line", Some("fs_line"), &line_buffers)
+            },
+        );
         Self {
             mesh,
             shadow,
@@ -234,6 +246,7 @@ impl Pipelines {
             grid,
             lines,
             overlay,
+            xray,
             globals_layout,
             shadow_layout,
         }

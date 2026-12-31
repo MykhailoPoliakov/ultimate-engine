@@ -17,6 +17,7 @@ ult <command> ...
   do <project> <statement>      one scene statement, e.g. ult do g.ult table t
   run <project> <file.ues|->    run a script file
   render <project> [-o x.png] [--from iso] [--mode ids] [--size 960] [--time 1.5]
+         [--sim 2] [--mode physics]     after physics has run; show colliders
   render <project> --mode path [--samples 128] [--size 1920x1080] [-o x.png|x.hdr]
          [--tonemap agx] [--exposure 0] [--bloom 0.3] [--caustics on] [--denoise off]
          [--frames 48 --fps 24 --orbit 360 --blur 0.5]   animated PNG

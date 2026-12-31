@@ -11,7 +11,7 @@ Scripts are atomic (an error changes nothing) and undo as one step.
     chair at={cos($i*90)*1.3},0,{sin($i*90)*1.3} rot={-90-$i*90}
   end
   ls
-Topics: help shapes | edit | materials | game | anim | lang | query | defs";
+Topics: help shapes | edit | materials | physics | game | anim | lang | query | defs";
 
 const SHAPES: &str = "\
 box size=x,y,z [bevel=r]      sphere r=      cylinder r= h= [top=]   cone r= h=
@@ -47,6 +47,20 @@ Presets: default white black gray red orange yellow green blue purple wood
 darkwood stone brick grass leaf sand snow water plastic ceramic rubber metal
 chrome gold copper glow neon lava glass frosted diamond mirror carpaint
 Glass, soft shadows, fog and depth of field show in path traced renders.";
+
+const PHYSICS: &str = "\
+body=static|dynamic|kinematic|none mass= bounce= friction= sensor breaks=m/s
+  (shatters when hit faster)
+body=cloth|soft|rope|fluid  stiffness=0..1 pin=top|left|corners|edges|ends
+  tear=stretch (0.5 rips at +50%). cloth: planes or shells; soft: jelly;
+  rope: a `tube`; fluid: fills the shape (put it inside solid walls).
+joint=hinge|slider|ball|fixed|rope|spring to=name|world anchor=x,y,z axis=x,y,z
+  limits=lo,hi motor=speed length= spring= damping=  (anchor relative to node;
+  rope/spring: anchor is the hook when to=world)
+emit=per_sec life=s speed= spread=deg particle=radius weight=   (along +Y)
+env wind=x,y,z gravity=9.81
+settle 3 [targets]   simulate and keep the result as the model (drape, drop)
+sim 3                playtest and report; render with --sim s / view sim=s";
 
 const GAME: &str = "\
 Meshes are solid by default. body=dynamic|static|kinematic|none mass= bounce=
@@ -92,6 +106,7 @@ pub fn help(topic: Option<&str>) -> &'static str {
         Some("shapes") => SHAPES,
         Some("edit") => EDIT,
         Some("materials" | "mats") => MATERIALS,
+        Some("physics" | "body" | "joint") => PHYSICS,
         Some("game") => GAME,
         Some("anim" | "animation" | "key") => ANIM,
         Some("lang") => LANG,

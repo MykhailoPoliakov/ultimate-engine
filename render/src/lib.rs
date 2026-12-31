@@ -87,6 +87,8 @@ pub struct RenderOptions<'a> {
     pub selection: &'a [NodeId],
     /// Triangles drawn on top of everything.
     pub overlay: &'a [OverlayVertex],
+    /// Pairs of points drawn as lines through everything, for debugging.
+    pub xray: &'a [OverlayVertex],
 }
 
 impl Default for RenderOptions<'_> {
@@ -98,6 +100,7 @@ impl Default for RenderOptions<'_> {
             helpers: false,
             selection: &[],
             overlay: &[],
+            xray: &[],
         }
     }
 }
@@ -574,6 +577,7 @@ pub struct Renderer {
     instances: GrowBuffer,
     lines: GrowBuffer,
     overlay: GrowBuffer,
+    xray: GrowBuffer,
     target: Option<Target>,
     target_generation: u64,
 }
@@ -633,6 +637,7 @@ impl Renderer {
             instances: GrowBuffer::new("instances", wgpu::BufferUsages::VERTEX),
             lines: GrowBuffer::new("lines", wgpu::BufferUsages::VERTEX),
             overlay: GrowBuffer::new("overlay", wgpu::BufferUsages::VERTEX),
+            xray: GrowBuffer::new("xray", wgpu::BufferUsages::VERTEX),
             target: None,
             target_generation: 0,
         }
@@ -704,6 +709,8 @@ impl Renderer {
             .write(device, queue, bytemuck::cast_slice(&frame.lines));
         self.overlay
             .write(device, queue, bytemuck::cast_slice(options.overlay));
+        self.xray
+            .write(device, queue, bytemuck::cast_slice(options.xray));
 
         let target = self.target.as_ref().expect("target created above");
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -788,6 +795,11 @@ impl Renderer {
                 pass.set_pipeline(&self.pipelines.lines);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..frame.lines.len() as u32, 0..1);
+            }
+            if let (Some(buffer), false) = (self.xray.get(), options.xray.is_empty()) {
+                pass.set_pipeline(&self.pipelines.xray);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..options.xray.len() as u32, 0..1);
             }
             if let (Some(buffer), false) = (self.overlay.get(), options.overlay.is_empty()) {
                 pass.set_pipeline(&self.pipelines.overlay);

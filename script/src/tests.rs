@@ -184,8 +184,13 @@ fn export_recreates_the_scene() {
     let mut s = session();
     run(
         &mut s,
-        "env gravity=3
+        "env gravity=3 wind=1,0,2
          mat neonblue color=#2040ff glow=2
+         box door size=1,2,0.1 at=8,1,0 joint=hinge to=cube anchor=-0.5,0,0 axis=y limits=-90,90 motor=30
+         plane sheet size=2,2 at=10,2,0 body=cloth pin=corners stiffness=0.2 tear=0.5
+         box pane at=12,1,0 breaks=3 bounce=0.3
+         sphere spark r=0.1 at=14,0,0 emit=20 life=1.5 spread=25 particle=0.02 speed=2 weight=0.5
+         box weight at=16,3,0 joint=spring spring=80 damping=4 length=1
          house home at=0,0,-4
          lathe vase profile=0,0|0.3,0|0.15,0.5|0.2,0.6 mat=ceramic at=2,0,0
          blob b shapes=sphere:0,0,0:0.5|-box:0.3,0,0:0.3,0.3,0.3 at=-2,1,0 mat=neonblue
@@ -210,6 +215,7 @@ endcode
     let (a, b) = (s.current_scene(), copy.current_scene());
     assert_eq!(a.len(), b.len(), "{script}");
     assert_eq!(a.environment.gravity, b.environment.gravity);
+    assert_eq!(a.environment.wind, b.environment.wind);
     for node in a.nodes() {
         let other = b
             .find(&node.name)
@@ -249,6 +255,52 @@ endcode
         panic!("{stats}")
     };
     assert!(script_tokens * 3 < file_tokens, "{stats}");
+}
+
+#[test]
+fn settle_drapes_and_drops_into_the_model_and_undoes() {
+    let mut s = session();
+    run(
+        &mut s,
+        "plane floor size=10,10
+         box table size=1,0.8,1 at=0,0.4,0
+         plane cloth size=1.6,1.6 at=0,1,0 body=cloth mat=red
+         box crate size=0.4,0.4,0.4 at=3,2,0 body=dynamic
+         sphere ball r=0.3 at=-3,1,0",
+    );
+    let assets = s.world.assets().count();
+    let flat = s.current_scene().find("cloth").unwrap().asset().unwrap();
+    let out = run(&mut s, "settle 2");
+    assert!(out.starts_with("ok") && out.contains("changed"), "{out}");
+    // The crate fell onto the floor; the still ball did not move.
+    assert!((position(&s, "crate")[1] - 0.2).abs() < 0.02);
+    assert_eq!(position(&s, "ball"), [-3.0, 1.0, 0.0]);
+    let cloth = s.current_scene().find("cloth").unwrap();
+    let draped = s.world.asset(cloth.asset().unwrap()).unwrap();
+    assert_ne!(draped.id, flat, "the shape was kept");
+    assert_eq!(draped.geometry.kind(), "mesh");
+    assert_eq!(
+        cloth.body.unwrap().kind,
+        ultimate_engine_core::BodyKind::Static
+    );
+    // It hangs over the sides of the 0.8 m table.
+    let bounds = run(&mut s, "bounds cloth");
+    let low: f32 = bounds
+        .split(['=', ','])
+        .nth(2)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("{bounds}"));
+    assert!(low < 0.65 && low > -0.05, "{bounds}");
+    assert_eq!(
+        s.world.assets().count(),
+        assets,
+        "the flat sheet was removed"
+    );
+    run(&mut s, "undo");
+    assert_eq!(position(&s, "crate"), [3.0, 2.0, 0.0]);
+    assert_eq!(s.current_scene().find("cloth").unwrap().asset(), Some(flat));
+    let wrong = s.run("settle 90").unwrap_err();
+    assert!(wrong.message.contains("60"), "{wrong}");
 }
 
 #[test]

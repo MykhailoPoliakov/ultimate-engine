@@ -5,8 +5,10 @@ use glam::{Quat, Vec3};
 use ultimate_engine_core::query::{node_bounds, own_bounds, scene_bounds};
 use ultimate_engine_core::{Aabb, Geometry, MeshCache, Scene, World, animation};
 use ultimate_engine_render::{
-    Headless, Image, OrbitCamera, RenderMode, RenderOptions, TraceSettings, View, id_legend,
+    Headless, Image, OrbitCamera, OverlayVertex, RenderMode, RenderOptions, TraceSettings, View,
+    id_legend,
 };
+use ultimate_engine_runtime::{Game, Input, STEP};
 use ultimate_engine_script::Session;
 
 /// Samples per pixel of a path traced picture unless asked otherwise.
@@ -28,6 +30,10 @@ pub struct Shot {
     pub time: Option<f32>,
     /// Path trace with this many samples per pixel instead of rasterising.
     pub trace: Option<(u32, TraceSettings)>,
+    /// Play the physics for this many seconds first.
+    pub sim: Option<f32>,
+    /// Draw colliders, joints and contacts over the picture.
+    pub physics: bool,
 }
 
 impl Default for Shot {
@@ -40,7 +46,50 @@ impl Default for Shot {
             height: 480,
             time: None,
             trace: None,
+            sim: None,
+            physics: false,
         }
+    }
+}
+
+/// Physics running for a picture.
+struct Playing {
+    game: Game,
+    time: f32,
+}
+
+impl Playing {
+    fn start(session: &Session, seconds: f32) -> Result<Self, String> {
+        if !(0.0..=60.0).contains(&seconds) {
+            return Err("sim runs up to 60 seconds".into());
+        }
+        let mut playing = Self {
+            game: Game::new(&session.world, session.scene)?,
+            time: 0.0,
+        };
+        playing.until(seconds);
+        Ok(playing)
+    }
+
+    fn until(&mut self, time: f32) {
+        let steps = ((time - self.time) / STEP).round().max(0.0) as u32;
+        if steps > 0 {
+            self.game.run(&Input::default(), steps);
+            self.time += steps as f32 * STEP;
+        }
+    }
+
+    fn lines(&self) -> Vec<OverlayVertex> {
+        self.game
+            .debug_lines()
+            .into_iter()
+            .flat_map(|line| {
+                [line.a, line.b].map(|p| OverlayVertex {
+                    position: p.to_array(),
+                    color: line.color,
+                })
+            })
+            .collect()
     }
 }
 
@@ -78,13 +127,12 @@ fn subject(world: &World, scene: &Scene, cache: &mut MeshCache) -> Aabb {
 
 /// What the camera should frame, over the whole animation if asked.
 fn framing(
-    session: &Session,
+    world: &World,
+    scene: &Scene,
     shot: &Shot,
     animated: bool,
     cache: &mut MeshCache,
 ) -> Result<Aabb, String> {
-    let world = &session.world;
-    let scene = session.current_scene();
     let mut pick = |scene: &Scene| match &shot.target {
         Some(target) => {
             let ids: Vec<_> = scene
@@ -160,13 +208,28 @@ impl Preview {
 
     /// The image, plus a colour legend in `ids` mode.
     pub fn capture(&mut self, session: &Session, shot: &Shot) -> Result<(Image, String), String> {
+        let playing = (shot.sim.is_some() || shot.physics)
+            .then(|| Playing::start(session, shot.sim.unwrap_or(0.0)))
+            .transpose()?;
         let posed = shot
             .time
+            .filter(|_| playing.is_none())
             .map(|t| animation::posed(session.current_scene(), t));
-        let scene = posed.as_deref().unwrap_or(session.current_scene());
-        let world = &session.world;
+        let (world, scene) = match &playing {
+            Some(p) => (p.game.world(), p.game.scene()),
+            None => (
+                &session.world,
+                posed.as_deref().unwrap_or(session.current_scene()),
+            ),
+        };
         self.cache.prune(world);
-        let bounds = framing(session, shot, shot.time.is_some(), &mut self.cache)?;
+        let framed = if playing.is_some() {
+            scene
+        } else {
+            session.current_scene()
+        };
+        let animated = shot.time.is_some() && playing.is_none();
+        let bounds = framing(world, framed, shot, animated, &mut self.cache)?;
         let view = view(shot, scene, bounds)?;
         let image = match shot.trace {
             Some((samples, settings)) => self.gpu()?.trace(
@@ -179,9 +242,15 @@ impl Preview {
                 |_, _| true,
             )?,
             None => {
+                let xray = playing
+                    .as_ref()
+                    .filter(|_| shot.physics)
+                    .map(Playing::lines)
+                    .unwrap_or_default();
                 let options = RenderOptions {
                     mode: shot.mode,
                     grid: shot.mode == RenderMode::Shaded,
+                    xray: &xray,
                     ..RenderOptions::default()
                 };
                 self.gpu()?
@@ -195,7 +264,10 @@ impl Preview {
                 .collect::<Vec<_>>()
                 .join(" ")
         } else {
-            String::new()
+            playing
+                .as_ref()
+                .map(|p| p.game.summary())
+                .unwrap_or_default()
         };
         Ok((image, legend))
     }
@@ -205,8 +277,8 @@ impl Preview {
         self.gpu()?.traced_hdr()
     }
 
-    /// Frames of an animation, starting at the shot's time. `progress` gets
-    /// frames done.
+    /// Frames of an animation or of physics playing, starting at the shot's
+    /// time. `progress` gets frames done.
     pub fn sequence(
         &mut self,
         session: &Session,
@@ -214,20 +286,39 @@ impl Preview {
         sequence: Sequence,
         mut progress: impl FnMut(u32),
     ) -> Result<Vec<Image>, String> {
-        let world = &session.world;
         let rest = session.current_scene();
-        self.cache.prune(world);
-        let bounds = framing(session, shot, true, &mut self.cache)?;
-        let start = shot.time.unwrap_or(0.0);
+        self.cache.prune(&session.world);
         let frame_time = 1.0 / f32::from(sequence.fps.max(1));
+        let mut playing = None;
+        let bounds = match shot.sim {
+            Some(seconds) => {
+                let start = Playing::start(session, seconds)?;
+                // Frame where things are both at the start and at the end.
+                let length = sequence.frames as f32 * frame_time;
+                let end = Playing::start(session, (seconds + length).min(60.0))?;
+                let mut bounds = Aabb::EMPTY;
+                for p in [&start, &end] {
+                    let (world, scene) = (p.game.world(), p.game.scene());
+                    bounds = bounds.union(framing(world, scene, shot, false, &mut self.cache)?);
+                }
+                playing = Some(start);
+                bounds
+            }
+            None => framing(&session.world, rest, shot, true, &mut self.cache)?,
+        };
+        let start = shot.time.unwrap_or(0.0);
         let shutter = sequence.shutter.clamp(0.0, 1.0);
-        let steps = if shutter > 0.0 && shot.trace.is_some() {
+        // A running simulation has one state per frame, so no motion blur.
+        let steps = if shutter > 0.0 && shot.trace.is_some() && playing.is_none() {
             BLUR_STEPS
         } else {
             1
         };
         let mut images = Vec::new();
         for frame in 0..sequence.frames {
+            if let (Some(p), Some(seconds)) = (&mut playing, shot.sim) {
+                p.until(seconds + frame as f32 * frame_time);
+            }
             let moments: Vec<(Scene, View)> = (0..steps)
                 .map(|step| {
                     let part = if steps > 1 {
@@ -236,12 +327,16 @@ impl Preview {
                         0.0
                     };
                     let time = start + (frame as f32 + part) * frame_time;
-                    let scene = animation::posed(rest, time).into_owned();
+                    let scene = match &playing {
+                        Some(p) => p.game.scene().clone(),
+                        None => animation::posed(rest, time).into_owned(),
+                    };
                     let turn = sequence.orbit * (frame as f32 + part) / sequence.frames as f32;
                     let view = orbit(view(shot, &scene, bounds)?, turn);
                     Ok::<_, String>((scene, view))
                 })
                 .collect::<Result<_, _>>()?;
+            let world = playing.as_ref().map_or(&session.world, |p| p.game.world());
             let image = match shot.trace {
                 Some((samples, mut settings)) => {
                     // Fresh noise every frame, so it does not stick to the screen.
@@ -260,9 +355,15 @@ impl Preview {
                 }
                 None => {
                     let (scene, view) = &moments[0];
+                    let xray = playing
+                        .as_ref()
+                        .filter(|_| shot.physics)
+                        .map(Playing::lines)
+                        .unwrap_or_default();
                     let options = RenderOptions {
                         mode: shot.mode,
                         grid: false,
+                        xray: &xray,
                         ..RenderOptions::default()
                     };
                     self.gpu()?

@@ -4,12 +4,12 @@ use eframe::egui::{self, Key, PointerButton};
 use eframe::egui_wgpu::RenderState;
 use glam::{Mat4, Vec2, Vec3};
 use ultimate_engine_core::query::node_bounds;
-use ultimate_engine_core::{Aabb, Command, NodeId, Transform};
+use ultimate_engine_core::{Aabb, Command, NodeId, Scene, Transform};
 use ultimate_engine_player::{Presenter, game_view, hud, read_input};
 use ultimate_engine_render::{
     OrbitCamera, OverlayVertex, RenderMode, RenderOptions, TraceSettings, View,
 };
-use ultimate_engine_runtime::Input;
+use ultimate_engine_runtime::{DebugLine, Game, Input};
 
 use crate::editor::Editor;
 use crate::gizmo::{self, Tool};
@@ -44,6 +44,9 @@ pub struct Viewport {
     pub grid: bool,
     /// Show the path traced picture instead of the real time one.
     pub path_traced: bool,
+    /// Outline colliders, joints and contacts.
+    pub show_physics: bool,
+    physics: Option<(u64, Scene, Vec<DebugLine>)>,
     pub trace: TraceSettings,
     pathview: PathView,
     presenter: Presenter,
@@ -58,6 +61,18 @@ fn snap(value: f32, step: f32, enabled: bool) -> f32 {
     } else {
         value
     }
+}
+
+fn vertices(lines: &[DebugLine]) -> Vec<OverlayVertex> {
+    lines
+        .iter()
+        .flat_map(|line| {
+            [line.a, line.b].map(|p| OverlayVertex {
+                position: p.to_array(),
+                color: line.color,
+            })
+        })
+        .collect()
 }
 
 fn screen(view: &View, rect: egui::Rect, point: Vec3) -> Option<egui::Pos2> {
@@ -132,6 +147,8 @@ impl Viewport {
             mode: RenderMode::Shaded,
             grid: true,
             path_traced: false,
+            show_physics: false,
+            physics: None,
             trace: TraceSettings::default(),
             pathview: PathView::default(),
             presenter: Presenter::new(state),
@@ -385,7 +402,24 @@ impl Viewport {
         });
         if self.path_traced {
             self.show_traced(ui, editor, state, &view, rect, &overlay);
+            if self.show_physics {
+                let painter = ui.painter_at(rect);
+                for line in self.physics_lines(editor) {
+                    if let (Some(a), Some(b)) =
+                        (screen(&view, rect, line.a), screen(&view, rect, line.b))
+                    {
+                        let [r, g, bl, al] = line.color;
+                        let color = egui::Rgba::from_rgba_unmultiplied(r, g, bl, al);
+                        painter.line_segment([a, b], egui::Stroke::new(1.0_f32, color));
+                    }
+                }
+            }
         } else {
+            let xray = if self.show_physics {
+                vertices(self.physics_lines(editor))
+            } else {
+                Vec::new()
+            };
             let options = RenderOptions {
                 mode: self.mode,
                 grid: self.grid,
@@ -393,6 +427,7 @@ impl Viewport {
                 helpers: true,
                 selection: &editor.selection,
                 overlay: &overlay,
+                xray: &xray,
             };
             self.presenter.show(
                 ui,
@@ -417,6 +452,21 @@ impl Viewport {
             egui::FontId::proportional(11.5),
             egui::Color32::from_white_alpha(130),
         );
+    }
+
+    /// Colliders and joints of the edited scene, rebuilt when it changes.
+    fn physics_lines(&mut self, editor: &Editor) -> &[DebugLine] {
+        let scene = editor.scene();
+        let stale = self.physics.as_ref().is_none_or(|(generation, shown, _)| {
+            *generation != editor.generation || shown != scene
+        });
+        if stale {
+            let lines = Game::new(editor.world(), editor.scene_id())
+                .map(|game| game.debug_lines())
+                .unwrap_or_default();
+            self.physics = Some((editor.generation, scene.clone(), lines));
+        }
+        self.physics.as_ref().map_or(&[], |(_, _, lines)| lines)
     }
 
     /// The path traced picture, with the selection and handles drawn over it.
@@ -523,8 +573,14 @@ impl Viewport {
         game.update(self.input, elapsed);
         self.input.clear_pressed();
         let view = game_view(game);
+        let xray = if self.show_physics {
+            vertices(&game.debug_lines())
+        } else {
+            Vec::new()
+        };
         let options = RenderOptions {
             grid: false,
+            xray: &xray,
             ..RenderOptions::default()
         };
         self.presenter

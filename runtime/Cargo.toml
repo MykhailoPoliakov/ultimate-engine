@@ -11,4 +11,5 @@ lua = ["dep:mlua"]
 glam.workspace = true
 mlua = { workspace = true, optional = true }
 rapier3d.workspace = true
+rayon.workspace = true
 ultimate-engine-core.workspace = true

@@ -136,6 +136,9 @@ fn check_node(world: &World, scene: &Scene, node: &Node) -> Result<(), EditError
     for behavior in &node.behaviors {
         behavior.validate().map_err(EditError::Invalid)?;
     }
+    if let Some(body) = node.body {
+        body.validate().map_err(EditError::Invalid)?;
+    }
     let optics = match node.kind {
         NodeKind::Light(l) => l.size.is_none_or(|s| (0.0..=1000.0).contains(&s)),
         NodeKind::Camera(c) => {
@@ -247,6 +250,9 @@ impl World {
                 }
                 if !(0.0..=10.0).contains(&environment.fog) {
                     return Err(EditError::Invalid("fog is 0 to 10 per metre".into()));
+                }
+                if !environment.wind.iter().all(|w| w.abs() <= 1000.0) {
+                    return Err(EditError::Invalid("wind is at most 1000 m/s".into()));
                 }
                 let target = self.scenes.get_mut(&scene).ok_or(EditError::UnknownScene)?;
                 Command::SetSceneInfo {

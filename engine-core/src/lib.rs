@@ -31,7 +31,8 @@ pub use math::{Aabb, Ray, Transform};
 pub use mesh_cache::MeshCache;
 pub use project::{Project, ProjectError};
 pub use scene::{
-    Behavior, Body, BodyKind, Camera, Environment, Light, LightKind, Node, NodeKind, Scene,
+    Behavior, Body, BodyKind, Camera, Emitter, Environment, Joint, JointKind, Light, LightKind,
+    Node, NodeKind, Pin, Scene,
 };
 pub use storage::{Files, Format};
 pub use world::{Asset, World};

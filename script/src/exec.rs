@@ -73,6 +73,7 @@ pub const VERBS: &[&str] = &[
     "defs",
     "sources",
     "sim",
+    "settle",
     "stats",
     "undo",
     "redo",
@@ -577,6 +578,7 @@ impl Session {
             }
             "mat" => self.define_material(run, args),
             "env" => self.environment(run, args),
+            "settle" => self.settle(run, args),
             "scene" => self.switch_scene(run, args),
             "project" => {
                 args.finish("project", &[])?;
@@ -1409,7 +1411,13 @@ impl Session {
             .float("gravity", &mut run.scope)?
             .unwrap_or(env.gravity);
         env.fog = args.float("fog", &mut run.scope)?.unwrap_or(env.fog);
-        args.finish("env", &["sky", "horizon", "ambient", "gravity", "fog"])?;
+        if let Some(wind) = args.vec3("wind", &mut run.scope)? {
+            env.wind = wind.to_array();
+        }
+        args.finish(
+            "env",
+            &["sky", "horizon", "ambient", "gravity", "fog", "wind"],
+        )?;
         let scene = self.scene;
         self.apply(
             run,
@@ -1419,6 +1427,49 @@ impl Session {
                 environment: env,
             },
         )
+    }
+
+    /// `settle [seconds] [targets...]`: lets physics move and drape things, then
+    /// keeps the result as the model, like Blender's apply.
+    fn settle(&mut self, run: &mut Run, args: Args) -> Result<(), String> {
+        args.finish("settle", &[])?;
+        let mut words = args.positional.as_slice();
+        let mut seconds = 3.0;
+        if let Some(first) = words.first()
+            && let Ok(value) = run.scope.eval(first)
+            && self.find_nodes(first, None).is_empty()
+        {
+            seconds = value;
+            words = &words[1..];
+        }
+        if !(0.0..=60.0).contains(&seconds) {
+            return Err("settle takes up to 60 seconds".into());
+        }
+        let mut only = Vec::new();
+        for pattern in words {
+            only.extend(self.resolve(run, pattern)?);
+        }
+        let commands = ultimate_engine_runtime::settle(&self.world, self.scene, seconds, &only)?;
+        let mut moved = 0;
+        for command in commands {
+            if let Command::PutNode { node, .. } = &command {
+                if let Some(old) = self.current_scene().get(node.id)
+                    && let Some(asset) = old.asset()
+                    && node.asset() != Some(asset)
+                {
+                    run.orphans.insert(asset);
+                }
+                moved += 1;
+            }
+            self.apply(run, command)?;
+        }
+        run.report.changed += moved;
+        if moved == 0 {
+            run.report
+                .output
+                .push("nothing moved: only dynamic and soft bodies settle".into());
+        }
+        Ok(())
     }
 
     fn switch_scene(&mut self, run: &mut Run, args: Args) -> Result<(), String> {

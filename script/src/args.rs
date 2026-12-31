@@ -3,7 +3,9 @@
 use glam::{Vec2, Vec3};
 use ultimate_engine_core::geometry::{Axis, SdfKind, SdfShape};
 use ultimate_engine_core::material::parse_hex;
-use ultimate_engine_core::{Behavior, Body, BodyKind, Geometry, Material, Modifier, Transform};
+use ultimate_engine_core::{
+    Behavior, Body, BodyKind, Geometry, Joint, JointKind, Material, Modifier, Pin, Transform,
+};
 
 use crate::syntax::{Scope, Token};
 
@@ -664,10 +666,95 @@ pub fn color(text: &str) -> Result<[f32; 3], String> {
         .ok_or_else(|| format!("'{text}' is not a colour (use #rrggbb or a preset name)"))
 }
 
-pub const BEHAVIOR_KEYS: [&str; 15] = [
+pub const BEHAVIOR_KEYS: [&str; 29] = [
     "spin", "move", "period", "player", "jump", "speed", "follow", "offset", "chase", "patrol",
-    "collect", "hazard", "goal", "lookat", "script",
+    "collect", "hazard", "goal", "lookat", "script", "joint", "to", "anchor", "axis", "limits",
+    "motor", "length", "spring", "damping", "emit", "life", "spread", "particle", "weight",
 ];
+
+/// `joint=hinge to=frame anchor=-0.5,0,0 axis=y limits=0,90 motor=45`
+fn joint(
+    args: &mut Args,
+    current: Option<&Behavior>,
+    scope: &mut Scope,
+) -> Result<Option<Behavior>, String> {
+    let given = [
+        "joint", "to", "anchor", "axis", "limits", "motor", "length", "spring", "damping",
+    ]
+    .iter()
+    .any(|k| args.has(k));
+    if !given {
+        return Ok(None);
+    }
+    let mut joint = match current {
+        Some(Behavior::Joint(j)) => j.clone(),
+        _ if args.has("joint") => Joint::default(),
+        _ => {
+            return Err(
+                "to=, anchor=, axis=, ... need joint=hinge|slider|ball|fixed|rope|spring".into(),
+            );
+        }
+    };
+    if let Some(kind) = args.take("joint").filter(|k| !k.is_empty()) {
+        joint.joint = JointKind::parse(&kind).ok_or_else(|| {
+            format!("joint={kind}? use hinge, slider, ball, fixed, rope or spring")
+        })?;
+    }
+    if let Some(to) = args.take("to") {
+        joint.to = if to == "world" { String::new() } else { to };
+    }
+    if let Some(anchor) = args.vec3("anchor", scope)? {
+        joint.anchor = anchor;
+    }
+    if let Some(axis) = args.take("axis") {
+        joint.axis = match axis.as_str() {
+            "x" => Vec3::X,
+            "y" => Vec3::Y,
+            "z" => Vec3::Z,
+            other => vec3(other, "axis", scope)?,
+        };
+    }
+    if let Some(limits) = args.take("limits") {
+        joint.limits = match floats(&limits, "limits", scope)?.as_slice() {
+            [] => None,
+            [low, high] => Some([low.min(*high), low.max(*high)]),
+            _ => return Err("limits=low,high (degrees for hinges, metres for sliders)".into()),
+        };
+    }
+    joint.motor = args.float("motor", scope)?.unwrap_or(joint.motor);
+    joint.length = args.float("length", scope)?.unwrap_or(joint.length);
+    joint.stiffness = args.float("spring", scope)?.unwrap_or(joint.stiffness);
+    joint.damping = args.float("damping", scope)?.unwrap_or(joint.damping);
+    Ok(Some(Behavior::Joint(joint)))
+}
+
+/// `emit=40 life=2 speed=3 spread=20 particle=0.05`
+fn emitter(
+    args: &mut Args,
+    current: Option<&Behavior>,
+    scope: &mut Scope,
+) -> Result<Option<Behavior>, String> {
+    let old = match current {
+        Some(Behavior::Emit(e)) => Some(*e),
+        _ => None,
+    };
+    let keys = ["emit", "life", "spread", "particle", "weight"];
+    if !keys.iter().any(|k| args.has(k)) && !(old.is_some() && args.has("speed")) {
+        return Ok(None);
+    }
+    let mut emitter = old.unwrap_or_default();
+    if let Some(rate) = args.take("emit").filter(|v| !v.is_empty()) {
+        emitter.rate = float(&rate, "emit", scope)?;
+    } else if old.is_none() && !args.has("life") {
+        return Err("spread= and particle= need emit=per_second".into());
+    }
+    emitter.life = args.float("life", scope)?.unwrap_or(emitter.life);
+    emitter.speed = args.float("speed", scope)?.unwrap_or(emitter.speed);
+    emitter.spread = args.float("spread", scope)?.unwrap_or(emitter.spread);
+    emitter.size = args.float("particle", scope)?.unwrap_or(emitter.size);
+    emitter.weight = args.float("weight", scope)?.unwrap_or(emitter.weight);
+    Ok(Some(Behavior::Emit(emitter)))
+}
 
 /// Adds, updates and removes gameplay behaviors.
 pub fn behaviors(
@@ -712,6 +799,14 @@ pub fn behaviors(
             },
             current,
         );
+    }
+
+    if let Some(behavior) = joint(args, existing(current, "joint").as_ref(), scope)? {
+        put(behavior, current);
+    }
+    // Before the movers, which would otherwise claim `speed=`.
+    if let Some(behavior) = emitter(args, existing(current, "emit").as_ref(), scope)? {
+        put(behavior, current);
     }
 
     let player = args.take("player");
@@ -813,7 +908,17 @@ pub fn behaviors(
     Ok(())
 }
 
-pub const BODY_KEYS: [&str; 5] = ["body", "mass", "bounce", "friction", "sensor"];
+pub const BODY_KEYS: [&str; 9] = [
+    "body",
+    "mass",
+    "bounce",
+    "friction",
+    "sensor",
+    "stiffness",
+    "pin",
+    "tear",
+    "breaks",
+];
 
 pub fn body(
     args: &mut Args,
@@ -830,10 +935,14 @@ pub fn body(
             "dynamic" => BodyKind::Dynamic,
             "kinematic" => BodyKind::Kinematic,
             "none" => BodyKind::None,
+            "cloth" => BodyKind::Cloth,
+            "soft" | "jelly" => BodyKind::Soft,
+            "rope" => BodyKind::Rope,
+            "fluid" | "water" | "liquid" => BodyKind::Fluid,
             "auto" => return Ok(None),
             other => {
                 return Err(format!(
-                    "body={other}? use static, dynamic, kinematic or none"
+                    "body={other}? use static, dynamic, kinematic, cloth, soft, rope, fluid or none"
                 ));
             }
         };
@@ -844,6 +953,25 @@ pub fn body(
     if let Some(v) = args.take("sensor") {
         body.sensor = v != "false" && v != "0";
     }
+    body.stiffness = args.float("stiffness", scope)?.unwrap_or(body.stiffness);
+    if let Some(pin) = args.take("pin") {
+        body.pin = match pin.as_str() {
+            "none" => Pin::None,
+            "" | "top" => Pin::Top,
+            "corners" => Pin::Corners,
+            "edges" => Pin::Edges,
+            "ends" => Pin::Ends,
+            "left" => Pin::Left,
+            other => {
+                return Err(format!(
+                    "pin={other}? use top, left, corners, edges, ends or none"
+                ));
+            }
+        };
+    }
+    body.tear = args.float("tear", scope)?.unwrap_or(body.tear);
+    body.breaks = args.float("breaks", scope)?.unwrap_or(body.breaks);
+    body.validate()?;
     Ok(Some(body))
 }
 
