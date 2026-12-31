@@ -18,10 +18,31 @@ pub struct Material {
     /// Size of a checker tile in metres; 0 disables the pattern.
     #[serde(default)]
     pub checker: f32,
+    /// How much light passes through, as in glass or water.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transmission: f32,
+    /// Index of refraction of transmissive surfaces.
+    #[serde(default = "default_ior", skip_serializing_if = "is_default_ior")]
+    pub ior: f32,
+    /// A thin glossy layer on top, like car paint or varnish.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub coat: f32,
 }
 
 fn default_roughness() -> f32 {
     0.6
+}
+
+fn default_ior() -> f32 {
+    1.5
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_default_ior(v: &f32) -> bool {
+    *v == default_ior()
 }
 
 /// `(name, colour, metallic, roughness, emissive)`
@@ -55,6 +76,19 @@ const PRESETS: &[(&str, u32, f32, f32, f32)] = &[
     ("glow", 0xffd27a, 0.0, 0.5, 3.0),
     ("neon", 0x39f0d0, 0.0, 0.5, 4.0),
     ("lava", 0xff5a1f, 0.0, 0.7, 2.0),
+    ("glass", 0xf4fbff, 0.0, 0.0, 0.0),
+    ("frosted", 0xf4fbff, 0.0, 0.3, 0.0),
+    ("diamond", 0xffffff, 0.0, 0.0, 0.0),
+    ("mirror", 0xf4f6f8, 1.0, 0.0, 0.0),
+    ("carpaint", 0xb0141e, 0.3, 0.35, 0.0),
+];
+
+/// `(name, transmission, ior, coat)` for presets that need them.
+const OPTICS: &[(&str, f32, f32, f32)] = &[
+    ("glass", 1.0, 1.5, 0.0),
+    ("frosted", 1.0, 1.5, 0.0),
+    ("diamond", 1.0, 2.42, 0.0),
+    ("carpaint", 0.0, 1.5, 1.0),
 ];
 
 impl Material {
@@ -67,20 +101,27 @@ impl Material {
             roughness: default_roughness(),
             emissive: 0.0,
             checker: 0.0,
+            transmission: 0.0,
+            ior: default_ior(),
+            coat: 0.0,
         }
     }
 
     /// A ready made material by name.
     pub fn preset(name: &str) -> Option<Self> {
-        PRESETS
-            .iter()
-            .find(|p| p.0 == name)
-            .map(|&(name, color, metallic, roughness, emissive)| Self {
-                metallic,
-                roughness,
-                emissive,
-                ..Self::new(name, rgb(color))
-            })
+        let &(name, color, metallic, roughness, emissive) = PRESETS.iter().find(|p| p.0 == name)?;
+        let mut material = Self {
+            metallic,
+            roughness,
+            emissive,
+            ..Self::new(name, rgb(color))
+        };
+        if let Some(&(_, transmission, ior, coat)) = OPTICS.iter().find(|o| o.0 == name) {
+            material.transmission = transmission;
+            material.ior = ior;
+            material.coat = coat;
+        }
+        Some(material)
     }
 
     pub fn preset_names() -> impl Iterator<Item = &'static str> {
@@ -96,7 +137,10 @@ impl Material {
             && unit(self.metallic)
             && unit(self.roughness)
             && (0.0..=1000.0).contains(&self.emissive)
-            && (0.0..=1000.0).contains(&self.checker);
+            && (0.0..=1000.0).contains(&self.checker)
+            && unit(self.transmission)
+            && unit(self.coat)
+            && (1.0..=4.0).contains(&self.ior);
         valid
             .then_some(())
             .ok_or_else(|| format!("material '{}' has values out of range", self.name))

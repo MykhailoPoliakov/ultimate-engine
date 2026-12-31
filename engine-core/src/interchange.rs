@@ -301,6 +301,7 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
     let mut buffer = Buffer::default();
     let mut meshes = Vec::new();
     let mut materials = Vec::new();
+    let mut used = std::collections::BTreeSet::new();
     let mut material_index: HashMap<Option<crate::id::MaterialId>, usize> = HashMap::new();
     let mut mesh_index = HashMap::new();
     let mut cameras = Vec::new();
@@ -340,8 +341,31 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
                         .cloned()
                         .unwrap_or_else(|| Material::preset("default").expect("built in"));
                     let [r, g, b] = material.color.map(srgb_to_linear);
-                    let glow = [r, g, b].map(|c| (c * material.emissive).min(1.0));
-                    materials.push(json!({
+                    let glow = [r, g, b].map(|c| c * material.emissive.min(1.0));
+                    let mut extensions = serde_json::Map::new();
+                    if material.transmission > 0.0 {
+                        extensions.insert(
+                            "KHR_materials_transmission".into(),
+                            json!({ "transmissionFactor": material.transmission }),
+                        );
+                        extensions.insert(
+                            "KHR_materials_ior".into(),
+                            json!({ "ior": material.ior }),
+                        );
+                    }
+                    if material.coat > 0.0 {
+                        extensions.insert(
+                            "KHR_materials_clearcoat".into(),
+                            json!({ "clearcoatFactor": material.coat, "clearcoatRoughnessFactor": 0.03 }),
+                        );
+                    }
+                    if material.emissive > 1.0 {
+                        extensions.insert(
+                            "KHR_materials_emissive_strength".into(),
+                            json!({ "emissiveStrength": material.emissive }),
+                        );
+                    }
+                    let mut out = json!({
                         "name": material.name,
                         "pbrMetallicRoughness": {
                             "baseColorFactor": [r, g, b, 1.0],
@@ -350,7 +374,12 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
                         },
                         "emissiveFactor": glow,
                         "doubleSided": true
-                    }));
+                    });
+                    if !extensions.is_empty() {
+                        used.extend(extensions.keys().cloned());
+                        out["extensions"] = Value::Object(extensions);
+                    }
+                    materials.push(out);
                     materials.len() - 1
                 });
                 let key = (asset.id, material);
@@ -462,8 +491,11 @@ pub fn export_glb(world: &World, scene: &Scene) -> Result<Vec<u8>, String> {
         }
     }
     if !lights.is_empty() {
-        document["extensionsUsed"] = json!(["KHR_lights_punctual"]);
+        used.insert("KHR_lights_punctual".to_owned());
         document["extensions"] = json!({ "KHR_lights_punctual": { "lights": lights } });
+    }
+    if !used.is_empty() {
+        document["extensionsUsed"] = json!(used);
     }
     if !channels.is_empty() {
         document["animations"] =
@@ -670,6 +702,21 @@ fn gltf_material(value: &Value) -> Material {
         .as_array()
         .is_some_and(|e| e.iter().any(|c| number_or(c, 0.0) > 0.0));
     material.emissive = if glows { 1.0 } else { 0.0 };
+    let extension = |name: &str, key: &str| value["extensions"][name][key].as_f64();
+    if let Some(strength) = extension("KHR_materials_emissive_strength", "emissiveStrength")
+        && glows
+    {
+        material.emissive = (strength as f32).clamp(0.0, 1000.0);
+    }
+    if let Some(t) = extension("KHR_materials_transmission", "transmissionFactor") {
+        material.transmission = (t as f32).clamp(0.0, 1.0);
+    }
+    if let Some(ior) = extension("KHR_materials_ior", "ior") {
+        material.ior = (ior as f32).clamp(1.0, 4.0);
+    }
+    if let Some(coat) = extension("KHR_materials_clearcoat", "clearcoatFactor") {
+        material.coat = (coat as f32).clamp(0.0, 1.0);
+    }
     material
 }
 
@@ -748,6 +795,7 @@ fn parse_glb(bytes: &[u8]) -> Result<Vec<Imported>, String> {
         });
         let camera = index(&node["camera"]).map(|c| Camera {
             fov: number_or(&document["cameras"][c]["perspective"]["yfov"], 0.8).to_degrees(),
+            ..Camera::default()
         });
         let mut transform = transform;
         if light.is_some() {

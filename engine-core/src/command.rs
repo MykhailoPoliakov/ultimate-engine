@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{AssetId, MaterialId, NodeId, SceneId};
 use crate::material::Material;
-use crate::scene::{Environment, Node, Scene};
+use crate::scene::{Environment, Node, NodeKind, Scene};
 use crate::world::{Asset, World, next_revision};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +136,19 @@ fn check_node(world: &World, scene: &Scene, node: &Node) -> Result<(), EditError
     for behavior in &node.behaviors {
         behavior.validate().map_err(EditError::Invalid)?;
     }
+    let optics = match node.kind {
+        NodeKind::Light(l) => l.size.is_none_or(|s| (0.0..=1000.0).contains(&s)),
+        NodeKind::Camera(c) => {
+            (0.0..=10.0).contains(&c.aperture) && (0.0..=1.0e6).contains(&c.focus)
+        }
+        NodeKind::Empty | NodeKind::Mesh { .. } => true,
+    };
+    if !optics {
+        return Err(EditError::Invalid(format!(
+            "'{}' has a light size, aperture or focus out of range",
+            node.name
+        )));
+    }
     Ok(())
 }
 
@@ -231,6 +244,9 @@ impl World {
             } => {
                 if name.trim().is_empty() {
                     return Err(EditError::Invalid("scenes need a name".into()));
+                }
+                if !(0.0..=10.0).contains(&environment.fog) {
+                    return Err(EditError::Invalid("fog is 0 to 10 per metre".into()));
                 }
                 let target = self.scenes.get_mut(&scene).ok_or(EditError::UnknownScene)?;
                 Command::SetSceneInfo {

@@ -878,6 +878,9 @@ impl Session {
             .float("power", &mut run.scope)?
             .unwrap_or(light.intensity);
         light.range = args.float("range", &mut run.scope)?.unwrap_or(light.range);
+        if let Some(size) = args.float("size", &mut run.scope)? {
+            light.size = Some(size);
+        }
         if let Some(direction) = args.vec3("dir", &mut run.scope)? {
             let direction = direction.try_normalize().ok_or("dir must not be zero")?;
             // A light shines along its -Y axis.
@@ -942,7 +945,7 @@ impl Session {
 
     fn camera(&mut self, run: &mut Run, mut args: Args) -> Result<(), String> {
         let mut camera = Camera::default();
-        camera.fov = args.float("fov", &mut run.scope)?.unwrap_or(camera.fov);
+        camera_options(&mut camera, &mut args, &mut run.scope)?;
         let look = args.take("look");
         if !args.has("at") && !args.has("follow") {
             return Err("camera needs at=x,y,z (and usually look=)".into());
@@ -1088,7 +1091,7 @@ impl Session {
                     self.light_options(run, light, &mut node.transform, &mut args)?;
                 }
                 NodeKind::Camera(camera) => {
-                    camera.fov = args.float("fov", &mut run.scope)?.unwrap_or(camera.fov);
+                    camera_options(camera, &mut args, &mut run.scope)?;
                 }
                 NodeKind::Mesh { asset } => {
                     let wants_shape = args.keys().any(|k| {
@@ -1405,7 +1408,8 @@ impl Session {
         env.gravity = args
             .float("gravity", &mut run.scope)?
             .unwrap_or(env.gravity);
-        args.finish("env", &["sky", "horizon", "ambient", "gravity"])?;
+        env.fog = args.float("fog", &mut run.scope)?.unwrap_or(env.fog);
+        args.finish("env", &["sky", "horizon", "ambient", "gravity", "fog"])?;
         let scene = self.scene;
         self.apply(
             run,
@@ -1585,6 +1589,13 @@ impl Session {
 }
 
 /// Matches a pattern, or the name with a `_2` style suffix.
+fn camera_options(camera: &mut Camera, args: &mut Args, scope: &mut Scope) -> Result<(), String> {
+    camera.fov = args.float("fov", scope)?.unwrap_or(camera.fov);
+    camera.aperture = args.float("aperture", scope)?.unwrap_or(camera.aperture);
+    camera.focus = args.float("focus", scope)?.unwrap_or(camera.focus);
+    Ok(())
+}
+
 fn loop_range(run: &mut Run, from: &str, to: &str) -> Result<Vec<String>, String> {
     let from = run.scope.eval(from)? as i64;
     let to = run.scope.eval(to)? as i64;

@@ -275,10 +275,15 @@ pub fn material_line(m: &Material) -> String {
         ("metal", m.metallic),
         ("glow", m.emissive),
         ("checker", m.checker),
+        ("glass", m.transmission),
+        ("coat", m.coat),
     ] {
         if value != 0.0 {
             line += &format!(" {key}={}", number(value));
         }
+    }
+    if m.ior != Material::new("", [0.0; 3]).ior {
+        line += &format!(" ior={}", number(m.ior));
     }
     line
 }
@@ -318,19 +323,25 @@ fn statement(
                 LightKind::Sun => "sun",
                 LightKind::Point => "point",
             };
-            vec![
-                "light".into(),
-                name,
-                format!(
-                    "type={kind} color={} power={} range={}",
-                    to_hex(light.color),
-                    number(light.intensity),
-                    number(light.range)
-                ),
-            ]
+            let mut options = format!(
+                "type={kind} color={} power={} range={}",
+                to_hex(light.color),
+                number(light.intensity),
+                number(light.range)
+            );
+            if let Some(size) = light.size {
+                options += &format!(" size={}", number(size));
+            }
+            vec!["light".into(), name, options]
         }
         NodeKind::Camera(camera) => {
-            vec!["camera".into(), name, format!("fov={}", number(camera.fov))]
+            let mut words = vec!["camera".into(), name, format!("fov={}", number(camera.fov))];
+            for (key, value) in [("aperture", camera.aperture), ("focus", camera.focus)] {
+                if value != 0.0 {
+                    words.push(format!("{key}={}", number(value)));
+                }
+            }
+            words
         }
     };
     let t = node.transform;
@@ -393,8 +404,13 @@ pub fn scene(world: &World, scene: &Scene, only: Option<NodeId>) -> String {
     if only.is_none() {
         let env = scene.environment;
         if env != Default::default() {
+            let fog = if env.fog != 0.0 {
+                format!(" fog={}", number(env.fog))
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "env sky={} horizon={} ambient={} gravity={}",
+                "env sky={} horizon={} ambient={} gravity={}{fog}",
                 to_hex(env.sky_top),
                 to_hex(env.sky_horizon),
                 number(env.ambient),

@@ -40,3 +40,9 @@ wgpu = "25"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Building acceleration structures and meshes is too slow unoptimised.
+[profile.dev.package.ultimate-engine-render]
+opt-level = 2
+[profile.dev.package.ultimate-engine-core]
+opt-level = 2

@@ -4,9 +4,11 @@
 mod camera;
 mod gpu;
 mod headless;
+pub mod trace;
 
 pub use camera::{OrbitCamera, View};
 pub use headless::{Headless, Image};
+pub use trace::{PathTracer, Tonemap, TraceSettings};
 
 use std::collections::{BTreeMap, HashMap};
 

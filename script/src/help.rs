@@ -22,8 +22,9 @@ blob shapes=sphere:x,y,z:r|box:x,y,z:w,h,d|-sphere:... smooth=0.25 res=48
 Modifiers: subdiv=2 mirror=x array=4:1,0,0 twist=90 taper=0.5 noise=strength,scale,seed
   extrude=top:0.3 inset=top:0.2 angle=35 (smooth shading)
 Common: at= rot=deg|x,y,z scale= mat= color= parent= tag=a,b desc=\"...\" hidden
-light [name] type=sun|point at= dir= color= power= range=
-camera [name] at= look=x,y,z|node fov=
+light [name] type=sun|point at= dir= color= power= range= size= (soft shadows:
+  sun degrees, point radius)
+camera [name] at= look=x,y,z|node fov= aperture=lens_radius focus=m (blur)
 group name [children...] at=";
 
 const EDIT: &str = "\
@@ -38,12 +39,14 @@ grid name generator|node count=x,z spacing=2
 undo [n]   redo [n]   (on their own)";
 
 const MATERIALS: &str = "\
-mat=preset on any shape, or color=#rrggbb rough= metal= glow= checker=tile_m.
-mat name color= rough= metal= glow= checker=     defines or updates a material.
-env sky=#.. horizon=#.. ambient=0.55 gravity=9.81
+mat=preset on any shape, or color=#rrggbb rough= metal= glow= checker=tile_m
+glass=0..1 (see through) ior=1.5 coat=0..1 (clear lacquer).
+mat name color= rough= metal= glow= glass= ...   defines or updates a material.
+env sky=#.. horizon=#.. ambient=0.55 gravity=9.81 fog=0..1
 Presets: default white black gray red orange yellow green blue purple wood
 darkwood stone brick grass leaf sand snow water plastic ceramic rubber metal
-chrome gold copper glow neon lava";
+chrome gold copper glow neon lava glass frosted diamond mirror carpaint
+Glass, soft shadows, fog and depth of field show in path traced renders.";
 
 const GAME: &str = "\
 Meshes are solid by default. body=dynamic|static|kinematic|none mass= bounce=

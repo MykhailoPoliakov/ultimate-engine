@@ -2,7 +2,7 @@
 
 use ultimate_engine_core::{MeshCache, Scene, World};
 
-use crate::{RenderOptions, Renderer, View};
+use crate::{PathTracer, RenderOptions, Renderer, TraceSettings, View};
 
 /// Tightly packed 8 bit sRGB pixels.
 pub struct Image {
@@ -43,6 +43,7 @@ pub struct Headless {
     queue: wgpu::Queue,
     renderer: Renderer,
     cache: MeshCache,
+    tracer: Option<PathTracer>,
 }
 
 impl Headless {
@@ -53,15 +54,25 @@ impl Headless {
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU adapter: {e}"))?;
+        // Path tracing large scenes needs larger buffers than the defaults.
+        let limits = adapter.limits();
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .map_err(|e| format!("cannot open GPU: {e}"))?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: wgpu::Limits {
+                    max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+                    max_buffer_size: limits.max_buffer_size,
+                    ..wgpu::Limits::default()
+                },
+                ..Default::default()
+            }))
+            .map_err(|e| format!("cannot open GPU: {e}"))?;
         let renderer = Renderer::new(&device);
         Ok(Self {
             device,
             queue,
             renderer,
             cache: MeshCache::default(),
+            tracer: None,
         })
     }
 
@@ -90,7 +101,146 @@ impl Headless {
             .renderer
             .target_texture()
             .ok_or("nothing was rendered")?;
+        self.read_texture(texture, width, height)
+    }
 
+    /// Path traces a picture. Several `moments` of one shutter time give motion
+    /// blur; they share the samples. `progress` gets samples done and wanted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trace(
+        &mut self,
+        world: &World,
+        moments: &[(&Scene, View)],
+        settings: &TraceSettings,
+        width: u32,
+        height: u32,
+        samples: u32,
+        mut progress: impl FnMut(u32, u32),
+    ) -> Result<Image, String> {
+        let (width, height) = (width.clamp(16, 8192), height.clamp(16, 8192));
+        let samples = samples.clamp(1, 1 << 20);
+        let mut tracer = self
+            .tracer
+            .take()
+            .unwrap_or_else(|| PathTracer::new(&self.device));
+        let parts = (moments.len() as u32).clamp(1, samples);
+        let result = self.accumulate(
+            &mut tracer,
+            world,
+            moments,
+            parts,
+            settings,
+            (width, height),
+            samples,
+            &mut progress,
+        );
+        if result.is_ok() {
+            tracer.develop(&self.device, &self.queue, settings);
+        }
+        self.tracer = Some(tracer);
+        result?;
+        let texture = self
+            .tracer
+            .as_ref()
+            .and_then(PathTracer::output_texture)
+            .ok_or("nothing was rendered")?;
+        self.read_texture(texture, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate(
+        &mut self,
+        tracer: &mut PathTracer,
+        world: &World,
+        moments: &[(&Scene, View)],
+        parts: u32,
+        settings: &TraceSettings,
+        size: (u32, u32),
+        samples: u32,
+        progress: &mut impl FnMut(u32, u32),
+    ) -> Result<(), String> {
+        let mut done = 0;
+        for part in 0..parts {
+            // Spread the moments evenly over the shutter time.
+            let index = (part as usize * moments.len()) / parts as usize;
+            let (scene, view) = moments.get(index).ok_or("nothing to render")?;
+            tracer.load(
+                &self.device,
+                &self.queue,
+                world,
+                scene,
+                view,
+                settings,
+                &mut self.cache,
+                size,
+            )?;
+            if part == 0 {
+                tracer.reset(&self.device, &self.queue);
+            }
+            let share = (samples * (part + 1) / parts) - done;
+            let step = share.div_ceil(20).max(1);
+            let mut left = share;
+            while left > 0 {
+                let count = left.min(step);
+                left -= count;
+                tracer.sample(&self.device, &self.queue, count);
+                self.device
+                    .poll(wgpu::PollType::Wait)
+                    .map_err(|e| e.to_string())?;
+                done += count;
+                progress(done, samples);
+            }
+        }
+        Ok(())
+    }
+
+    /// Linear radiance of the last path traced picture, row by row.
+    pub fn traced_hdr(&self) -> Result<Vec<[f32; 3]>, String> {
+        let tracer = self.tracer.as_ref().ok_or("nothing was path traced")?;
+        let buffer = tracer.hdr_buffer().ok_or("nothing was path traced")?;
+        let (w, h) = tracer.size().ok_or("nothing was path traced")?;
+        let bytes = u64::from(w) * u64::from(h) * 16;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
+        self.queue.submit([encoder.finish()]);
+        let data = self.map(&staging)?;
+        let floats: &[f32] = bytemuck::cast_slice(&data);
+        Ok(floats
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect())
+    }
+
+    fn map(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::Wait)
+            .map_err(|e| e.to_string())?;
+        receiver
+            .recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let data = slice.get_mapped_range().to_vec();
+        buffer.unmap();
+        Ok(data)
+    }
+
+    fn read_texture(
+        &self,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) -> Result<Image, String> {
         let row = width * 4;
         let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -119,27 +269,11 @@ impl Headless {
             },
         );
         self.queue.submit([encoder.finish()]);
-
-        let slice = buffer.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-        self.device
-            .poll(wgpu::PollType::Wait)
-            .map_err(|e| e.to_string())?;
-        receiver
-            .recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        let mapped = slice.get_mapped_range();
-        let rgba = mapped
+        let rgba = self
+            .map(&buffer)?
             .chunks(padded as usize)
-            .flat_map(|line| &line[..row as usize])
-            .copied()
+            .flat_map(|line| line[..row as usize].to_vec())
             .collect();
-        drop(mapped);
-        buffer.unmap();
         Ok(Image {
             width,
             height,

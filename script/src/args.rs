@@ -580,7 +580,9 @@ pub fn modifiers(
     Ok(stack)
 }
 
-pub const MATERIAL_KEYS: [&str; 6] = ["mat", "color", "rough", "metal", "glow", "checker"];
+pub const MATERIAL_KEYS: [&str; 9] = [
+    "mat", "color", "rough", "metal", "glow", "checker", "glass", "ior", "coat",
+];
 
 /// Surface settings given on a statement.
 #[derive(Debug, Default, Clone)]
@@ -593,6 +595,9 @@ pub struct Surface {
     pub metallic: Option<f32>,
     pub emissive: Option<f32>,
     pub checker: Option<f32>,
+    pub transmission: Option<f32>,
+    pub ior: Option<f32>,
+    pub coat: Option<f32>,
 }
 
 impl Surface {
@@ -611,6 +616,9 @@ impl Surface {
             metallic: args.float("metal", scope)?,
             emissive: args.float("glow", scope)?,
             checker: args.float("checker", scope)?,
+            transmission: args.float("glass", scope)?,
+            ior: args.float("ior", scope)?,
+            coat: args.float("coat", scope)?,
         })
     }
 
@@ -620,10 +628,17 @@ impl Surface {
 
     /// Settings other than the colour.
     pub fn tweaks(&self) -> bool {
-        self.roughness.is_some()
-            || self.metallic.is_some()
-            || self.emissive.is_some()
-            || self.checker.is_some()
+        [
+            self.roughness,
+            self.metallic,
+            self.emissive,
+            self.checker,
+            self.transmission,
+            self.ior,
+            self.coat,
+        ]
+        .iter()
+        .any(Option::is_some)
     }
 
     pub fn overrides(&self) -> bool {
@@ -636,6 +651,9 @@ impl Surface {
         material.metallic = self.metallic.unwrap_or(material.metallic);
         material.emissive = self.emissive.unwrap_or(material.emissive);
         material.checker = self.checker.unwrap_or(material.checker);
+        material.transmission = self.transmission.unwrap_or(material.transmission);
+        material.ior = self.ior.unwrap_or(material.ior);
+        material.coat = self.coat.unwrap_or(material.coat);
     }
 }
 

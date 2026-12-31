@@ -23,6 +23,10 @@ pub struct Light {
     pub intensity: f32,
     /// Reach of a point light in metres.
     pub range: f32,
+    /// Softness of shadows: a point light's radius in metres, or a sun's
+    /// angular diameter in degrees. See [`Light::size`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
 }
 
 impl Light {
@@ -32,6 +36,7 @@ impl Light {
             color: rgb(0xfff5e6),
             intensity: 3.0,
             range: 0.0,
+            size: None,
         }
     }
 
@@ -41,7 +46,16 @@ impl Light {
             color: rgb(0xffd9a6),
             intensity: 6.0,
             range: 10.0,
+            size: None,
         }
+    }
+
+    /// The chosen size, or a natural one for the kind of light.
+    pub fn size(&self) -> f32 {
+        self.size.unwrap_or(match self.kind {
+            LightKind::Sun => 0.53,
+            LightKind::Point => 0.1,
+        })
     }
 }
 
@@ -50,11 +64,21 @@ impl Light {
 pub struct Camera {
     /// Vertical field of view in degrees.
     pub fov: f32,
+    /// Lens radius in metres for depth of field; 0 keeps everything sharp.
+    #[serde(default)]
+    pub aperture: f32,
+    /// Distance in focus; 0 focuses on whatever is in the middle of the view.
+    #[serde(default)]
+    pub focus: f32,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { fov: 45.0 }
+        Self {
+            fov: 45.0,
+            aperture: 0.0,
+            focus: 0.0,
+        }
     }
 }
 
@@ -270,6 +294,8 @@ pub struct Environment {
     pub ambient: f32,
     /// Downward acceleration in m/s².
     pub gravity: f32,
+    /// Haze per metre inside the scene, seen by the path tracer.
+    pub fog: f32,
 }
 
 impl Default for Environment {
@@ -279,6 +305,7 @@ impl Default for Environment {
             sky_horizon: rgb(0x5c667a),
             ambient: 0.55,
             gravity: 9.81,
+            fog: 0.0,
         }
     }
 }

@@ -16,6 +16,10 @@ pub struct View {
     pub fov: f32,
     pub near: f32,
     pub far: f32,
+    /// Lens radius for depth of field; 0 for a pinhole.
+    pub aperture: f32,
+    /// Distance in focus; 0 focuses on the middle of the view.
+    pub focus: f32,
 }
 
 impl View {
@@ -34,6 +38,8 @@ impl View {
             fov,
             near: (distance * 0.01).clamp(0.01, 1.0),
             far: (distance * 20.0).max(500.0),
+            aperture: 0.0,
+            focus: 0.0,
         }
     }
 
@@ -50,6 +56,8 @@ impl View {
             .normalize_or(Vec3::NEG_Z);
         let mut view = Self::look_at(eye, eye + forward * 10.0, camera.fov);
         view.up = matrix.transform_vector3(Vec3::Y).normalize_or(view.up);
+        view.aperture = camera.aperture;
+        view.focus = camera.focus;
         Some(view)
     }
 
